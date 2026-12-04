@@ -70,6 +70,7 @@ void Reset();
 }  // namespace CIRProfiler
 
 #include "Core/Config/WiimoteSettings.h"
+#include "Core/PrimeHack/HackManager.h"
 #include "Core/System.h"  // 2606: PerformanceMetrics lives on Core::System
 #import "DOLConfigBridge.h"
 #import "EmulationBootParameter.h"
@@ -435,6 +436,7 @@ static std::pair<std::string, std::string> ACLastDecisionAndLearned()
   unsigned long long _acTotalBase;   // total-present count at window start
 
   NSString* _adaptiveGameID;  // current game id, for persisting learned clocks per game (host-job thread only)
+  int _acLastPrimeSubGame;    // tracks Trilogy MP1/MP2/MP3 sub-game transitions (host-job thread only)
   std::atomic<uint64_t> _acGeneration;  // bumped on start/stop/teardown to fence stale host jobs
   CGSize _lastDrawableSize;
   /// Last scale read on main thread; safe for emulation thread WSI setup.
@@ -877,6 +879,7 @@ static NSString* const kGfxOverscanFullscreenKey = @"gfx_overscan_fullscreen";
     self->_acDupBase = PerformanceMetrics::GetDuplicatePresentCount();
     self->_acTotalBase = PerformanceMetrics::GetTotalPresentCount();
     self->_adaptiveGameID = gameIDCopy;
+    self->_acLastPrimeSubGame = static_cast<int>(prime::GetActiveGame());
     PerformanceMetrics::SetBound(PerformanceMetrics::Bound::Unknown);
 
     // Apply the starting clocks on the CurrentRun layer only (never Base/Dolphin.ini).
@@ -1007,6 +1010,28 @@ static NSString* const kGfxOverscanFullscreenKey = @"gfx_overscan_fullscreen";
         Config::SetCurrent(Config::MAIN_VI_OVERCLOCK, self->_acVI);
         self->_acLastAppliedVI = self->_acVI;
       };
+      // Reset parked/probe state across Metroid Prime Trilogy sub-game switches (menu <-> MP1/2/3).
+      const int currentPrimeSubGame = static_cast<int>(prime::GetActiveGame());
+      if (currentPrimeSubGame != self->_acLastPrimeSubGame) {
+        self->_acLastPrimeSubGame = currentPrimeSubGame;
+        self->_acCpuLeverParked = NO;
+        self->_acViRecoveryStalled = NO;
+        self->_acUpProbeLever = AC_LEVER_NONE;
+        self->_acUpCooldown = 0;
+        self->_acHoldFailStreak = 0;
+        self->_acStarveConfirming = NO;
+        self->_acRef = AdaptiveClockFrameGuard::Reference{};
+        resetWindow();
+      }
+      // Re-apply _acCPU whenever the thermal ceiling tightened OR lifted (e.g. cooling back from
+      // .serious 0.80x to .fair/.nominal 1.0x while _acCPU remained 1.0f).
+      if (!self->_acCpuYielded &&
+          fabsf(MIN(self->_acCPU, ceiling) - self->_acLastApplied) >
+              AdaptiveClockFrameGuard::kClockEpsilon) {
+        applyCPU(self->_acCPU);
+        resetWindow();
+        return;
+      }
       const auto persistConverged = ^{
         if (!cool || !self->_adaptiveGameID) return;
         // Only a point the frame guard passed this run is learned (1.0/1.0 needs no vetting): an
@@ -1414,7 +1439,10 @@ static NSString* const kGfxOverscanFullscreenKey = @"gfx_overscan_fullscreen";
               // so we never probe into the clock Search already rejected. Restore LIFO: the VI lever is
               // shed last (only at CPU floor) and its underclock is the visible slow-motion, so raise
               // it first; once VI is back at native (or stalled) climb CPU. One lever per step.
-              const double fhatCPU = (double)self->_acCPU * maxSpeed;  // estimated CPU cliff (VI fixed)
+              const double appliedCPU = self->_acLastApplied > 0.f
+                                            ? (double)self->_acLastApplied
+                                            : (double)MIN(self->_acCPU, ceiling);
+              const double fhatCPU = appliedCPU * maxSpeed;  // estimated CPU cliff (VI fixed)
               const double fhatVI  = (double)self->_acVI * maxSpeed;   // proportional headroom for VI work
               self->_acPreProbeCPU = self->_acCPU;
               self->_acPreProbeVI = self->_acVI;

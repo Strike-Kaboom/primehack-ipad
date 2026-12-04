@@ -83,6 +83,7 @@ private final class EmuContainerViewController: UIViewController {
     displayContainer.backgroundColor = .black
     vc.view.addSubview(displayContainer)
 
+    let bootPath = self.gamePath
     func launchCore() {
       DispatchQueue.main.async {
         TVEmulationBridge.registerMainDisplay(displayContainer)
@@ -90,7 +91,7 @@ private final class EmuContainerViewController: UIViewController {
           log.debug("[INPUT] tvOS Container: core running, skipping relaunch; display registered")
         } else {
           log.debug("[INPUT] tvOS Container: launching game after registerMainDisplayView")
-          TVEmulationBridge.launchGame(atPath: self.gamePath)
+          TVEmulationBridge.launchGame(atPath: bootPath)
         }
       }
     }
@@ -125,28 +126,34 @@ private final class EmuContainerViewController: UIViewController {
           "handshake_blocked": manager.txmHandshakeBlocked,
         ])
       let alert = UIAlertController(title: "Waiting for JIT", message: message, preferredStyle: .alert)
+      setControllerUserInteraction(true)
       #if os(iOS)
       // iOS 26 TXM devices: offer a one-tap hand-off to StikDebug. iCube ships its own broker
       // script (icube.js) and passes it inline via the stikdebug:// URL scheme, so the user need
       // not pre-assign a script. StikDebug attaches, authorizes the JIT region, then relaunches
       // iCube — so returning to the library lets the fresh launch boot with JIT.
       if manager.jitSupported, manager.deviceHasTxm, StikDebugLauncher.isStikDebugInstalled {
-        alert.addAction(UIAlertAction(title: "Enable JIT via StikDebug", style: .default, handler: { _ in
+        alert.addAction(UIAlertAction(title: "Enable JIT via StikDebug", style: .default, handler: { [weak self] _ in
+          self?.setControllerUserInteraction(false)
           StikDebugLauncher.enableJIT()
           NotificationCenter.default.post(name: Notification.Name("DOLEmulationDidEndNotification"), object: nil)
         }))
       }
       #endif
-      alert.addAction(UIAlertAction(title: "Help", style: .default, handler: { _ in
+      alert.addAction(UIAlertAction(title: "Help", style: .default, handler: { [weak self] _ in
+        self?.setControllerUserInteraction(false)
         if let url = URL(string: "https://dolphinios.oatmealdome.me/jit-help") {
           UIApplication.shared.open(url, options: [:], completionHandler: nil)
         }
+        NotificationCenter.default.post(name: Notification.Name("DOLEmulationDidEndNotification"), object: nil)
       }))
-      alert.addAction(UIAlertAction(title: "Use No JIT Mode (Slow)", style: .default, handler: { _ in
+      alert.addAction(UIAlertAction(title: "Use No JIT Mode (Slow)", style: .default, handler: { [weak self] _ in
+        self?.setControllerUserInteraction(false)
         // Continue; core fallback to Cached Interpreter is enforced per-run in EmulationCoordinator when JIT is unavailable
         launchCore()
       }))
-      alert.addAction(UIAlertAction(title: "Cancel", style: .cancel, handler: { _ in
+      alert.addAction(UIAlertAction(title: "Cancel", style: .cancel, handler: { [weak self] _ in
+        self?.setControllerUserInteraction(false)
         NotificationCenter.default.post(name: Notification.Name("DOLEmulationDidEndNotification"), object: nil)
       }))
       present(alert, animated: true, completion: nil)
@@ -176,6 +183,12 @@ private final class EmuContainerViewController: UIViewController {
         log.debug("[INPUT] EmuContainer restored GC interaction to \(evc.controllerUserInteractionEnabled) after PauseMenu")
       }
     }
+    #endif
+  }
+
+  private func setControllerUserInteraction(_ enabled: Bool) {
+    #if !targetEnvironment(macCatalyst)
+    emuVC?.controllerUserInteractionEnabled = enabled
     #endif
   }
 
@@ -406,7 +419,10 @@ struct EmulationScreen: View {
   @State private var layoutEditToken: PauseArbiter.Token?
   /// The pad being edited: the one on screen when editing began.
   @State private var layoutEditPadKind: TouchOverlayPadKind = .gameCube
-  private let statusPollTimer = Timer.publish(every: 1.0, on: .main, in: .common).autoconnect()
+  private static let statusPollTimer = Timer.publish(every: 1.0, on: .main, in: .common).autoconnect()
+  @State private var didInitialAppear = false
+  @State private var pendingSleepPauseAfterPicker = false
+  @State private var menuControllerLeases: [ObjectIdentifier: DOLControllerInputLease] = [:]
   @State private var batteryPollTicks: Int = 29
   @State private var warnedBattery20: Bool = false
   @State private var warnedBattery10: Bool = false
@@ -714,13 +730,17 @@ struct EmulationScreen: View {
       logCurrentControllers()
 
       // Handle pause menu events
-      obsShowPause = NotificationCenter.default.addObserver(forName: Notification.Name("DOLShowPauseMenu"), object: nil, queue: .main) { _ in
-        PauseArbiter.shared.claimPending(PauseArbiter.Reason.pauseMenuRequest)
-        livePerformance.closeForPause()
-        showPauseMenu = true
+      if obsShowPause == nil {
+        obsShowPause = NotificationCenter.default.addObserver(forName: Notification.Name("DOLShowPauseMenu"), object: nil, queue: .main) { _ in
+          PauseArbiter.shared.claimPending(PauseArbiter.Reason.pauseMenuRequest)
+          livePerformance.closeForPause()
+          showPauseMenu = true
+        }
       }
-      obsShowQuickMenu = NotificationCenter.default.addObserver(forName: Notification.Name("DOLShowQuickMenu"), object: nil, queue: .main) { _ in
-        if !showPauseMenu { showQuickMenu = true }
+      if obsShowQuickMenu == nil {
+        obsShowQuickMenu = NotificationCenter.default.addObserver(forName: Notification.Name("DOLShowQuickMenu"), object: nil, queue: .main) { _ in
+          if !showPauseMenu { showQuickMenu = true }
+        }
       }
 
       if initialCount == 0 {
@@ -734,9 +754,14 @@ struct EmulationScreen: View {
       // configureControllerForCurrentPlatform (installs input + pause-gesture
       // handlers) and auto-assigns, so the previous redundant local observer here
       // (with an empty disconnect handler) has been removed.
-      endObserver = NotificationCenter.default.addObserver(forName: Notification.Name("DOLEmulationDidEndNotification"), object: nil, queue: .main) { _ in
-        livePerformance.detach(owner: livePerformanceOwner)
-        dismiss()
+      if endObserver == nil {
+        endObserver = NotificationCenter.default.addObserver(forName: Notification.Name("DOLEmulationDidEndNotification"), object: nil, queue: .main) { _ in
+          showPauseMenu = false
+          showQuickMenu = false
+          livePerformance.detach(owner: livePerformanceOwner)
+          teardownTVSessionObservers()
+          dismiss()
+        }
       }
       // Keep the token and register once: this observer used to be added anonymously on every
       // appearance and never removed, so launch N ran N copies of the handler. The first copy
@@ -757,17 +782,21 @@ struct EmulationScreen: View {
         }
       }
       // Auto-pause when app goes to background on tvOS
-      obsDidEnterBackground = NotificationCenter.default.addObserver(forName: UIApplication.didEnterBackgroundNotification, object: nil, queue: .main) { _ in
-        log.debug("[INPUT] tvOS app backgrounded - showing pause menu")
-        // Claim before the menu exists: the app-inactive claim is released on return, and the menu may
-        // not have appeared (and claimed) by then. The menu adopts this token on appear.
-        PauseArbiter.shared.claimPending(PauseArbiter.Reason.pauseMenuRequest)
-        livePerformance.closeForPause()
-        showPauseMenu = true
+      if obsDidEnterBackground == nil {
+        obsDidEnterBackground = NotificationCenter.default.addObserver(forName: UIApplication.didEnterBackgroundNotification, object: nil, queue: .main) { _ in
+          log.debug("[INPUT] tvOS app backgrounded - showing pause menu")
+          // Claim before the menu exists: the app-inactive claim is released on return, and the menu may
+          // not have appeared (and claimed) by then. The menu adopts this token on appear.
+          PauseArbiter.shared.claimPending(PauseArbiter.Reason.pauseMenuRequest)
+          livePerformance.closeForPause()
+          showPauseMenu = true
+        }
       }
-      obsWillEnterForeground = NotificationCenter.default.addObserver(forName: UIApplication.willEnterForegroundNotification, object: nil, queue: .main) { _ in
-        log.debug("[INPUT] tvOS app foregrounded - keeping pause menu visible")
-        // Keep pause menu visible when returning to foreground so user can choose to resume
+      if obsWillEnterForeground == nil {
+        obsWillEnterForeground = NotificationCenter.default.addObserver(forName: UIApplication.willEnterForegroundNotification, object: nil, queue: .main) { _ in
+          log.debug("[INPUT] tvOS app foregrounded - keeping pause menu visible")
+          // Keep pause menu visible when returning to foreground so user can choose to resume
+        }
       }
       refreshPerfOverlayState()
       if !showPerfOverlay { performanceControls.stopRefreshing() }
@@ -804,35 +833,10 @@ struct EmulationScreen: View {
       performanceControls.stopRefreshing()
       if showPauseMenu && TVEmulationBridge.isRunning() && TVEmulationBridge.currentGameID() == game.gameID {
         livePerformance.closeForPause()
-      } else {
-        livePerformance.detach(owner: livePerformanceOwner)
+        return
       }
-      if let token = endObserver { NotificationCenter.default.removeObserver(token)
-        endObserver = nil
-      }
-      if let token = resumeObserver { NotificationCenter.default.removeObserver(token)
-        resumeObserver = nil
-      }
-      if let token = obsShowPause { NotificationCenter.default.removeObserver(token)
-        obsShowPause = nil
-      }
-      if let token = obsShowQuickMenu { NotificationCenter.default.removeObserver(token)
-        obsShowQuickMenu = nil
-      }
-      #if os(tvOS)
-      if let token = exitObserver { NotificationCenter.default.removeObserver(token)
-        exitObserver = nil
-      }
-      if let token = tvPauseObserver { NotificationCenter.default.removeObserver(token)
-        tvPauseObserver = nil
-      }
-      if let token = obsDidEnterBackground { NotificationCenter.default.removeObserver(token)
-        obsDidEnterBackground = nil
-      }
-      if let token = obsWillEnterForeground { NotificationCenter.default.removeObserver(token)
-        obsWillEnterForeground = nil
-      }
-      #endif
+      livePerformance.detach(owner: livePerformanceOwner)
+      teardownTVSessionObservers()
       ControllerManager.shared.unregisterGCOverride(forController: 0)
       for c in ControllerManager.shared.controllers {
         c.extendedGamepad?.valueChangedHandler = nil
@@ -885,6 +889,18 @@ struct EmulationScreen: View {
     }
     .onPlayPauseCommand {}
     .navigationBarBackButtonHidden(true)
+  }
+
+  private func teardownTVSessionObservers() {
+    let center = NotificationCenter.default
+    if let token = endObserver { center.removeObserver(token); endObserver = nil }
+    if let token = resumeObserver { center.removeObserver(token); resumeObserver = nil }
+    if let token = obsShowPause { center.removeObserver(token); obsShowPause = nil }
+    if let token = obsShowQuickMenu { center.removeObserver(token); obsShowQuickMenu = nil }
+    if let token = exitObserver { center.removeObserver(token); exitObserver = nil }
+    if let token = tvPauseObserver { center.removeObserver(token); tvPauseObserver = nil }
+    if let token = obsDidEnterBackground { center.removeObserver(token); obsDidEnterBackground = nil }
+    if let token = obsWillEnterForeground { center.removeObserver(token); obsWillEnterForeground = nil }
   }
   #else // os(iOS)
   private var iosEmulationSurface: some View {
@@ -1137,11 +1153,20 @@ struct EmulationScreen: View {
     }
   }
 
+  private func presentFlightAutoPauseMenu() {
+    SaveStateService.capturePausePreview()
+    PauseArbiter.shared.claimPending(PauseArbiter.Reason.pauseMenuRequest)
+    showQuickMenu = false
+    showPerfOverlay = false
+    showPauseMenu = true
+  }
+
   /// Pause rather than carry on through the iPad's speakers (Settings > PrimeHack > On a Flight).
   private func headphonesDisconnected() {
     guard PrimeHackFlightOptions.pauseOnHeadphonesOut(), TVEmulationBridge.isRunning(),
-          PauseArbiter.shared.coreWouldRun, !showPauseMenu, !showQuickMenu else { return }
-    PauseGestureTracker.shared.requestPauseMenu(reason: "headphones-disconnected")
+          (PauseArbiter.shared.coreWouldRun || controllerManager.disconnectPause != nil),
+          !showPauseMenu, !showQuickMenu else { return }
+    presentFlightAutoPauseMenu()
   }
 
   /// PrimeHack for iPad: fell asleep mid-flight? A game holds the screen awake for as long as it is
@@ -1178,7 +1203,7 @@ struct EmulationScreen: View {
       KeepAwake.setSuspended(.emulation, true)
     }
     if TVEmulationBridge.isRunning(), !TVEmulationBridge.isPaused(), !showPauseMenu, !showQuickMenu {
-      PauseGestureTracker.shared.requestPauseMenu(reason: "idle")
+      presentFlightAutoPauseMenu()
     }
   }
 
@@ -1192,10 +1217,16 @@ struct EmulationScreen: View {
       if let action = SkinActionNotification.action(in: note) { handleSkinAction(action) }
     }
     .onReceive(controllerManager.controllerConnectedPublisher) { _ in
+      syncMenuControllerLeases()
       touchPadsRefreshToken = UUID()
       ControllerStyleManager.shared.refreshDetection()
     }
-    .onReceive(controllerManager.controllerDisconnectedPublisher) { _ in
+    .onReceive(controllerManager.controllerDisconnectedPublisher) { disconnected in
+      if let disconnected,
+         let lease = menuControllerLeases.removeValue(forKey: ObjectIdentifier(disconnected)) {
+        lease.forceReleaseForDisconnect()
+      }
+      syncMenuControllerLeases()
       touchPadsRefreshToken = UUID()
       ControllerStyleManager.shared.refreshDetection()
     }
@@ -1223,7 +1254,7 @@ struct EmulationScreen: View {
     .onReceive(NotificationCenter.default.publisher(for: .DOLEditTouchLayout)) { _ in beginLayoutEdit() }
     // iOS has no 1s timer (the tvOS branch does); poll paused-state for the HUD pill and check
     // wireless controller battery every 30s for low-battery flight warnings.
-    .onReceive(statusPollTimer) { _ in
+    .onReceive(Self.statusPollTimer) { _ in
       isPaused = TVEmulationBridge.isPaused()
       // Clear a stale disconnect banner if the game resumed via any other path.
       // Keep the banner if PauseArbiter still holds `.disconnect` (e.g. deferred during boot).
@@ -1282,6 +1313,7 @@ struct EmulationScreen: View {
     .onChange(of: showPauseMenu) { _, visible in
       if visible { showQuickMenu = false }
       else { pauseStartsInSaveBrowser = false; pauseStartsInPerformance = false; pauseStartsInControllers = false }
+      syncMenuControllerLeases()
       postOverlayVisibility()
       isPaused = TVEmulationBridge.isPaused()
       // The fullScreenCover transition perturbs the GeometryReader size and the Metal
@@ -1293,7 +1325,38 @@ struct EmulationScreen: View {
         TVEmulationBridge.resizeSurfaceNow()
       }
     }
-    .onChange(of: showQuickMenu) { postOverlayVisibility() }
+    .onChange(of: showQuickMenu) {
+      syncMenuControllerLeases()
+      postOverlayVisibility()
+    }
+  }
+
+  private func syncMenuControllerLeases() {
+    let needsLease = showPauseMenu || showQuickMenu
+    if needsLease {
+      let liveControllers = GCController.controllers().filter { !$0.isMenuRemote }
+      let liveIDs = Set(liveControllers.map { ObjectIdentifier($0) })
+      for (id, lease) in menuControllerLeases where !liveIDs.contains(id) {
+        lease.forceReleaseForDisconnect()
+        menuControllerLeases.removeValue(forKey: id)
+      }
+      for controller in liveControllers {
+        let id = ObjectIdentifier(controller)
+        if menuControllerLeases[id] == nil {
+          menuControllerLeases[id] = DOLControllerInputLease(controller: controller)
+        }
+      }
+    } else if !menuControllerLeases.isEmpty {
+      for lease in menuControllerLeases.values {
+        lease.requestRelease()
+      }
+      menuControllerLeases.removeAll()
+    }
+  }
+
+  private var isIOSChildModalPresented: Bool {
+    showPauseMenu || showShaderSheet || showShaderParams || showFXSheet || showQuickSavePicker ||
+    showControllerSettings || showSkyImporter || showSkyClearPicker || isEditingLayout
   }
 
   private var iosNavigationCanvas: some View {
@@ -1314,15 +1377,21 @@ struct EmulationScreen: View {
         ShaderSettingsView()
           .navigationTitle(L("Shaders"))
       }
+      .pauseClaim("top-bar-sheet")
+      .claimsController()
     }
     .sheet(isPresented: $showShaderParams) {
       NavigationStack {
         ShaderParameterEditor()
           .navigationTitle(L("Shader Parameters"))
       }
+      .pauseClaim("top-bar-sheet")
+      .claimsController()
     }
     .sheet(isPresented: $showFXSheet) {
       NavigationStack { AudioEffectsSheet() }
+        .pauseClaim("top-bar-sheet")
+        .claimsController()
     }
     .sheet(isPresented: $showQuickSavePicker, onDismiss: quickSavePickerDismissed) {
       QuickSavePickerView(gameID: game.gameID, mode: $quickSaveMode, selectedSlot: $selectedSlot,
@@ -1342,7 +1411,6 @@ struct EmulationScreen: View {
          !quitRequestInFlight,
          !showPauseMenu,
          !isEditingLayout,
-         !hadQuickSavePicker,
          !showControllerSettings,
          !showShaderSheet,
          !showShaderParams,
@@ -1351,11 +1419,14 @@ struct EmulationScreen: View {
          !showSkyImporter,
          !showSkyClearPicker,
          quitSaveFailure == nil {
-        SaveStateService.capturePausePreview()
         PauseArbiter.shared.claimPendingWithoutPausing(PauseArbiter.Reason.pauseMenuRequest)
         showQuickMenu = false
         showPerfOverlay = false
-        showPauseMenu = true
+        if hadQuickSavePicker {
+          pendingSleepPauseAfterPicker = true
+        } else {
+          showPauseMenu = true
+        }
       }
     }
     .sheet(isPresented: $showControllerSettings, onDismiss: controllerSettingsDismissed) {
@@ -1459,21 +1530,25 @@ struct EmulationScreen: View {
     }
 
     // Listen for motion settings changes during gameplay
-    obsMotionSettingsChanged = NotificationCenter.default.addObserver(forName: Notification.Name("DOLMotionSettingsChanged"), object: nil, queue: .main) { _ in
-      restartMotionSystemForSettingsChange()
-      // Ensure motion stays on for shake even if touch overlay is hidden but an external controller is connected
-      let wantsMotionForShake2 = MotionSettings.enhancedShakeDetection() && isWiiSystem
-      if wantsMotionForShake2 {
-        Task { @MainActor in
-          TCDeviceMotion.shared.setMotionEnabled(true)
-          syncMotionPortToTouchscreen()
-          TCDeviceMotion.shared.statusBarOrientationChanged()
+    if obsMotionSettingsChanged == nil {
+      obsMotionSettingsChanged = NotificationCenter.default.addObserver(forName: Notification.Name("DOLMotionSettingsChanged"), object: nil, queue: .main) { _ in
+        restartMotionSystemForSettingsChange()
+        // Ensure motion stays on for shake even if touch overlay is hidden but an external controller is connected
+        let wantsMotionForShake2 = MotionSettings.enhancedShakeDetection() && isWiiSystem
+        if wantsMotionForShake2 {
+          Task { @MainActor in
+            TCDeviceMotion.shared.setMotionEnabled(true)
+            syncMotionPortToTouchscreen()
+            TCDeviceMotion.shared.statusBarOrientationChanged()
+          }
         }
       }
     }
     // Ensure touch controls start visible
     isTouchControlsActive = controllerManager.overlayVisible
-    desiredTouchControls = true
+    if !didInitialAppear {
+      desiredTouchControls = true
+    }
     controllerManager.setSystem(isWii: isWiiSystem)
     // Reconcile port ownership. The touchscreen fallback (ControllerManager.prepareForBoot)
     // runs once, pre-boot, from the coordinator; running it here too would re-decide AFTER
@@ -1496,37 +1571,54 @@ struct EmulationScreen: View {
     fastForwardEnabled = TVEmulationBridge.isFastForwardEnabled()
     ControllerManager.shared.refreshInputHandlers()
     #if os(iOS)
-    SiriShortcutManager.shared.donatePlay(game: game)
+    if !didInitialAppear {
+      SiriShortcutManager.shared.donatePlay(game: game)
+    }
     #endif
     // Controller connect/disconnect handled by ControllerManager
     // NotificationCenter bridging for assignments remains
-    obsAssignmentsChanged = NotificationCenter.default.addObserver(forName: ControllerManager.assignmentsChanged, object: nil, queue: .main) { _ in
-      if !userOverrideTouchControls {
-        let visible = controllerManager.touchscreenSlot(system: isWiiSystem ? .wii : .gamecube) != nil
-        controllerManager.overlayVisible = visible
-        isTouchControlsActive = visible
+    if obsAssignmentsChanged == nil {
+      obsAssignmentsChanged = NotificationCenter.default.addObserver(forName: ControllerManager.assignmentsChanged, object: nil, queue: .main) { _ in
+        if !userOverrideTouchControls {
+          let visible = controllerManager.touchscreenSlot(system: isWiiSystem ? .wii : .gamecube) != nil
+          controllerManager.overlayVisible = visible
+          isTouchControlsActive = visible
+        }
+        touchPadsRefreshToken = UUID()
       }
-      touchPadsRefreshToken = UUID()
     }
-    obsWiiOverlayLayoutChanged = NotificationCenter.default.addObserver(forName: Notification.Name("DOLWiiOverlayLayoutChangedNotification"), object: nil, queue: .main) { _ in
-      touchPadsRefreshToken = UUID()
+    if obsWiiOverlayLayoutChanged == nil {
+      obsWiiOverlayLayoutChanged = NotificationCenter.default.addObserver(forName: Notification.Name("DOLWiiOverlayLayoutChangedNotification"), object: nil, queue: .main) { _ in
+        touchPadsRefreshToken = UUID()
+      }
     }
-    endObserver = NotificationCenter.default.addObserver(forName: Notification.Name("DOLEmulationDidEndNotification"), object: nil, queue: .main) { _ in
-      dismiss()
+    if endObserver == nil {
+      endObserver = NotificationCenter.default.addObserver(forName: Notification.Name("DOLEmulationDidEndNotification"), object: nil, queue: .main) { _ in
+        showPauseMenu = false
+        showQuickMenu = false
+        teardownIOSSessionObservers()
+        dismiss()
+      }
     }
-    obsShowPause = NotificationCenter.default.addObserver(forName: Notification.Name("DOLShowPauseMenu"), object: nil, queue: .main) { _ in
-      showPauseMenu = true
+    if obsShowPause == nil {
+      obsShowPause = NotificationCenter.default.addObserver(forName: Notification.Name("DOLShowPauseMenu"), object: nil, queue: .main) { _ in
+        showPauseMenu = true
+      }
     }
-    obsShowQuickMenu = NotificationCenter.default.addObserver(forName: Notification.Name("DOLShowQuickMenu"), object: nil, queue: .main) { _ in
-      if !showPauseMenu { showQuickMenu = true }
+    if obsShowQuickMenu == nil {
+      obsShowQuickMenu = NotificationCenter.default.addObserver(forName: Notification.Name("DOLShowQuickMenu"), object: nil, queue: .main) { _ in
+        if !showPauseMenu { showQuickMenu = true }
+      }
     }
     // Re-fetch AR soon after appear to avoid tiny first layout
     scheduleARPoll()
-    DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) { TVEmulationBridge.resizeSurfaceNow() }
-    // Re-infer system shortly after appear in case metadata was incomplete
-    DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) {
-      isWiiSystem = inferIsWii(from: game)
-      touchPadsRefreshToken = UUID()
+    if !didInitialAppear {
+      DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) { TVEmulationBridge.resizeSurfaceNow() }
+      // Re-infer system shortly after appear in case metadata was incomplete
+      DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) {
+        isWiiSystem = inferIsWii(from: game)
+        touchPadsRefreshToken = UUID()
+      }
     }
     refreshPerfOverlayState()
     if !showPerfOverlay { performanceControls.stopRefreshing() }
@@ -1551,43 +1643,40 @@ struct EmulationScreen: View {
       isTouchControlsActive = visible
     }
     // ControllerManager publishes connect/disconnect; adjust default overlay there via reconcile if needed
-    // Show the bar on appear; it hides itself once idle (see TopBarVisibility)
-    topBar.show(now: Date())
+    // Show the bar on initial game appear only (not when dismissing PauseMenuView in Controller-Only mode).
+    if !didInitialAppear {
+      didInitialAppear = true
+      topBar.show(now: Date())
+    }
+  }
+
+  private func teardownIOSSessionObservers() {
+    for lease in menuControllerLeases.values {
+      lease.requestRelease()
+    }
+    menuControllerLeases.removeAll()
+    if let token = endObserver { NotificationCenter.default.removeObserver(token); endObserver = nil }
+    if let token = resumeObserver { NotificationCenter.default.removeObserver(token); resumeObserver = nil }
+    if let t = obsShowPause { NotificationCenter.default.removeObserver(t); obsShowPause = nil }
+    if let t = obsShowQuickMenu { NotificationCenter.default.removeObserver(t); obsShowQuickMenu = nil }
+    if let t = obsMotionSettingsChanged { NotificationCenter.default.removeObserver(t); obsMotionSettingsChanged = nil }
+    if let t = obsAssignmentsChanged { NotificationCenter.default.removeObserver(t); obsAssignmentsChanged = nil }
+    if let t = obsWiiOverlayLayoutChanged { NotificationCenter.default.removeObserver(t); obsWiiOverlayLayoutChanged = nil }
+    TCDeviceMotion.shared.setMotionEnabled(false)
+    resetAllControllerInputState()
+    arPollTask?.cancel()
+    arPollTask = nil
   }
 
   private func iosDidDisappear() {
     resetIdleSleepTimer()
     performanceControls.stopRefreshing()
-    if let token = endObserver { NotificationCenter.default.removeObserver(token)
-      endObserver = nil
-    }
-    // Without this the resume observer outlived the screen and stacked up one per launch —
-    // the same double-handler bug as the tvOS branch (see the start observer there).
-    if let token = resumeObserver { NotificationCenter.default.removeObserver(token)
-      resumeObserver = nil
-    }
-    if let t = obsShowPause { NotificationCenter.default.removeObserver(t)
-      obsShowPause = nil
-    }
-    if let t = obsShowQuickMenu { NotificationCenter.default.removeObserver(t)
-      obsShowQuickMenu = nil
-    }
-    if let t = obsMotionSettingsChanged { NotificationCenter.default.removeObserver(t)
-      obsMotionSettingsChanged = nil
-    }
-    if let t = obsAssignmentsChanged { NotificationCenter.default.removeObserver(t)
-      obsAssignmentsChanged = nil
-    }
-    if let t = obsWiiOverlayLayoutChanged { NotificationCenter.default.removeObserver(t)
-      obsWiiOverlayLayoutChanged = nil
-    }
-    // Do not stopObserving() here — the controller observer is app-wide (started
-    // in MainDisplaySceneDelegate) so auto-assign stays live after exiting a game.
-    // Disable motion when leaving screen
-    TCDeviceMotion.shared.setMotionEnabled(false)
-    resetAllControllerInputState()
-    arPollTask?.cancel()
-    arPollTask = nil
+    // Presenting PauseMenuView (.fullScreenCover) or child sheets fires onDisappear on the covered
+    // EmulationScreen while the game session is still mounted underneath. Never strip endObserver
+    // (`DOLEmulationDidEndNotification`) while a child modal is up, or Quit / Save & Quit from the
+    // Pause Menu leaves EmulationScreen permanently stranded on screen.
+    guard !isIOSChildModalPresented || !TVEmulationBridge.isRunning() else { return }
+    teardownIOSSessionObservers()
   }
 
   #endif
@@ -1906,6 +1995,16 @@ struct EmulationScreen: View {
     if let token = quickSavePickerToken {
       PauseArbiter.shared.release(token)
       quickSavePickerToken = nil
+    }
+    if pendingSleepPauseAfterPicker {
+      pendingSleepPauseAfterPicker = false
+      if TVEmulationBridge.isRunning(), !quitRequestInFlight, !showPauseMenu {
+        showQuickMenu = false
+        showPerfOverlay = false
+        showPauseMenu = true
+      } else {
+        _ = PauseArbiter.shared.adoptPending().map { PauseArbiter.shared.release($0) }
+      }
     }
     isPaused = TVEmulationBridge.isPaused()
     TVEmulationBridge.resizeSurfaceNow()
@@ -2229,7 +2328,7 @@ struct EmulationScreen: View {
 final class PrimeHackThermalStepDown {
   static let shared = PrimeHackThermalStepDown()
   private var started = false
-  private var steppedDownScale: Int?
+  private(set) var steppedDownScale: Int?
 
   func startIfNeeded() {
     guard !started else {

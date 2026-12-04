@@ -1255,6 +1255,7 @@ static bool HasCurrentRunLayer()
 
   // ---- CPU / core (perf) ----
   del(Config::MAIN_CPU_CORE);
+  Config::SetBase(Config::MAIN_CPU_CORE, PowerPC::CPUCore::CachedInterpreter);
   del(Config::MAIN_CPU_THREAD);
   del(Config::MAIN_MMU);
   del(Config::MAIN_ACCURATE_CPU_CACHE);

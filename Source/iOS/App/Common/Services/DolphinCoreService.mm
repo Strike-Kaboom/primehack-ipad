@@ -90,6 +90,10 @@ static inline void SetBaseIfUnspecified(const Config::Info<T>& info, const T& va
   SetBaseIfUnspecified(Config::MAIN_USE_GAME_COVERS, true);
 
   const bool fastmem = fastmemAvailable;
+  // PrimeHack for iPad: default to JIT-less Cached Interpreter so fresh or reset offline installs
+  // boot straight into gameplay without presenting the touch-only "Waiting for JIT" modal. When
+  // built-in JIT is enabled and acquired, EmulationCoordinator promotes CurrentRun to JITARM64.
+  SetBaseIfUnspecified(Config::MAIN_CPU_CORE, PowerPC::CPUCore::CachedInterpreter);
   SetBaseIfUnspecified(Config::MAIN_FASTMEM, fastmem);
   SetBaseIfUnspecified(Config::MAIN_FASTMEM_ARENA, fastmem);
   SetBaseIfUnspecified(Config::MAIN_FAST_DISC_SPEED, true);
@@ -309,6 +313,7 @@ static inline void SetBaseIfUnspecified(const Config::Info<T>& info, const T& va
 
 - (void)applicationDidBecomeActive:(UIApplication*)application {
   (void)application;
+  [TVEmulationBridge setVideoAppInBackground:NO];
   s_resumeSavedSinceActive.store(false, std::memory_order_relaxed);
 }
 
@@ -348,14 +353,28 @@ static inline void SetBaseIfUnspecified(const Config::Info<T>& info, const T& va
       dispatch_async(dispatch_get_main_queue(), finish);
   };
   task = [application beginBackgroundTaskWithName:@"Save resume state" expirationHandler:endTask];
-  auto cancelSnapshot = std::make_shared<std::atomic<bool>>(false);
+  struct CancelGate {
+    std::mutex mutex;
+    bool cancel_requested = false;
+    bool capture_committed = false;
+  };
+  auto gate = std::make_shared<CancelGate>();
   dispatch_semaphore_t snapshotDone = dispatch_semaphore_create(0);
   dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+    // Note: shouldCancel is checked twice (before and inside CPUThreadGuard). Record commitment
+    // only on the second check (inside CPUThreadGuard) by counting checks.
+    __block int checkCount = 0;
     const BOOL saved = [TVEmulationBridge saveResumeStateKeepingGameRunningWithSnapshotSignal:^{
       dispatch_semaphore_signal(snapshotDone);
     }
                                                                                  shouldCancel:^BOOL {
-      return cancelSnapshot->load(std::memory_order_acquire) ? YES : NO;
+      std::lock_guard<std::mutex> lk(gate->mutex);
+      ++checkCount;
+      if (gate->cancel_requested)
+        return YES;
+      if (checkCount >= 2)
+        gate->capture_committed = true;
+      return NO;
     }];
     if (saved)
       s_resumeSavedSinceActive.store(true, std::memory_order_release);
@@ -365,15 +384,29 @@ static inline void SetBaseIfUnspecified(const Config::Info<T>& info, const T& va
 
   // Wait briefly while still .inactive (foreground) so Metal GPU readback inside
   // State::SaveAsWithResult completes before UIKit transitions to .background. If the CPU thread
-  // is blocked (e.g. an alert), cancel before GPU submission rather than risking a background kill.
+  // is blocked (e.g. an alert), cancel atomically before GPU submission; if GPU readback already
+  // committed inside CPUThreadGuard right before the deadline, allow a short drain window.
   if (dispatch_semaphore_wait(snapshotDone,
                               dispatch_time(DISPATCH_TIME_NOW, (int64_t)(500 * NSEC_PER_MSEC))) != 0)
   {
-    cancelSnapshot->store(true, std::memory_order_release);
+    bool waitDrain = false;
+    {
+      std::lock_guard<std::mutex> lk(gate->mutex);
+      gate->cancel_requested = true;
+      waitDrain = gate->capture_committed;
+    }
+    if (waitDrain)
+    {
+      dispatch_semaphore_wait(snapshotDone,
+                              dispatch_time(DISPATCH_TIME_NOW, (int64_t)(250 * NSEC_PER_MSEC)));
+    }
   }
 }
 
 - (void)applicationDidEnterBackground:(UIApplication*)application {
+  // Settle core pause + Dual-Core GPU FIFO quiescing and suppress any background Metal command
+  // buffer commits before UIKit revokes GPU access (`gpusReturnNotPermittedKillClient`).
+  [TVEmulationBridge quiesceForBackgroundWithTimeoutMs:400];
   // Flush raw GC memory cards and any in-flight save-state writes under a short background task
   // so iOS suspending or reclaiming the app never loses a recent in-game save (GCMemcardRaw's
   // background flush timer only wakes every 15s).

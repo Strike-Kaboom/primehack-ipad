@@ -4,6 +4,7 @@
 // MARK: - DSU Controller Session (iOS)
 
 #if os(iOS)
+import Combine
 import CoreImage
 import CoreImage.CIFilterBuiltins
 import Foundation
@@ -11,6 +12,7 @@ import SwiftUI
 
 @available(iOS 17.0, *)
 struct DSUSessionView: View {
+  private static let statusTimer = Timer.publish(every: 1.0, on: .main, in: .common).autoconnect()
   @Environment(\.dismiss) private var dismiss
   @State private var ip: String = ""
   @State private var port: Int = 26760
@@ -209,16 +211,15 @@ struct DSUSessionView: View {
             NotificationCenter.default.post(name: NSNotification.Name("DOLShowSnackbar"), object: nil, userInfo: ["text": err.isEmpty ? L("Failed to start DSU server") : err])
           }
         }
-        // Approval prompt observer
-        NotificationCenter.default.addObserver(forName: NSNotification.Name("DSUNewClientApproval"), object: nil, queue: .main) { note in
-          if let addr = note.userInfo?["address"] as? String {
-            pendingApprovalAddr = addr
-            showApprovalAlert = true
-          }
+      }
+      .onReceive(NotificationCenter.default.publisher(for: NSNotification.Name("DSUNewClientApproval"))) { note in
+        if let addr = note.userInfo?["address"] as? String {
+          pendingApprovalAddr = addr
+          showApprovalAlert = true
         }
       }
       .onDisappear { if running { DSUServerBridge.stop() } }
-      .onReceive(Timer.publish(every: 1.0, on: .main, in: .common).autoconnect()) { _ in
+      .onReceive(Self.statusTimer) { _ in
         if showDebug {
           txCount = UInt(DSUServerBridge.txCount())
           rxCount = UInt(DSUServerBridge.rxCount())

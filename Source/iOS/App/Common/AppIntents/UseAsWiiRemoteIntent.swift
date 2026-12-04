@@ -14,7 +14,7 @@ struct UseAsWiiRemoteIntent: AppIntent {
     static var description = IntentDescription("Turns this phone into a Wii Remote for iCube on your TV.")
     static var openAppWhenRun: Bool = true
 
-    static let controllerURL = URL(string: "dolphinios://dsu/controller")!
+    static let controllerURL = URL(string: "primehack://dsu/controller")!
 
     @MainActor
     func perform() async throws -> some IntentResult {

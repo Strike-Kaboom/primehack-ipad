@@ -135,6 +135,7 @@ class MainDisplaySceneDelegate: UIResponder, UIWindowSceneDelegate {
   #endif
 
   func sceneDidBecomeActive(_ scene: UIScene) {
+    TVEmulationBridge.setVideoAppInBackground(false)
     ServiceManager.shared.applicationDidBecomeActive()
     // Consume a game id an App Intent (Siri/Shortcuts) queued while the app was launching.
     PendingGameLaunchStore.consumeAndLaunch()
@@ -158,7 +159,7 @@ class MainDisplaySceneDelegate: UIResponder, UIWindowSceneDelegate {
   }
 
   func sceneWillEnterForeground(_ scene: UIScene) {
-    //
+    TVEmulationBridge.setVideoAppInBackground(false)
   }
 
   func sceneDidEnterBackground(_ scene: UIScene) {

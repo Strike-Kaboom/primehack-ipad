@@ -90,7 +90,7 @@ struct DeviceStatusSnapshot: Equatable {
 /// refresh timer, so the time keeps up while the pause menu stays open.
 struct PauseDeviceStatusRow: View {
   @State private var status: DeviceStatusSnapshot?
-  private let refreshTimer = Timer.publish(every: 15.0, on: .main, in: .common).autoconnect()
+  private static let refreshTimer = Timer.publish(every: 15.0, on: .main, in: .common).autoconnect()
 
   var body: some View {
     HStack(spacing: ICubeDesign.Spacing.xs.rawValue) {
@@ -109,7 +109,7 @@ struct PauseDeviceStatusRow: View {
       }
     }
     .onAppear { status = DeviceStatusSnapshot.read() }
-    .onReceive(refreshTimer) { now in status = DeviceStatusSnapshot.read(now: now) }
+    .onReceive(Self.refreshTimer) { now in status = DeviceStatusSnapshot.read(now: now) }
   }
 
   private func chip<Content: View>(tint: Color, @ViewBuilder content: () -> Content) -> some View {

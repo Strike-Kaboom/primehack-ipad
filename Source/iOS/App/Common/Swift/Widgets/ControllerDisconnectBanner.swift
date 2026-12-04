@@ -40,10 +40,10 @@ struct ControllerDisconnectBanner: View {
           if isReconnectedAwaitingInput, let onResume {
             Button(action: onResume) {
               Text("Resume")
-                .font(.footnote.weight(.semibold))
-                .foregroundStyle(.white)
-                .padding(.horizontal, 14)
-                .padding(.vertical, 6)
+                .icubeText(.tag)
+                .foregroundStyle(ICubeDesign.color(.textPrimary))
+                .padding(.horizontal, ICubeDesign.Spacing.m.rawValue)
+                .padding(.vertical, ICubeDesign.Spacing.xs.rawValue)
             }
             .background(Capsule(style: .continuous).fill(.green.opacity(0.35)))
             .buttonStyle(.plain)

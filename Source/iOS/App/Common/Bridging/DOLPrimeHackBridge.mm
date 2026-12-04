@@ -11,6 +11,7 @@
 #include "Core/Config/MainSettings.h"
 #include "Core/Config/iOSSettings.h"
 #include "Core/PrimeHack/HackManager.h"
+#include "InputCommon/ControllerInterface/iOS/Motor.h"
 #include "VideoCommon/HiresTextures.h"
 #import "AudioSessionManager.h"
 
@@ -239,6 +240,15 @@ PH_BOOL(cabinDrcEnabled, setCabinDrcEnabled, MAIN_AUDIO_CABIN_DRC)
 + (uint64_t)hiresCacheEvictionCount
 {
   return HiresTexture::GetCacheStats().evictions;
+}
+
++ (void)playControllerHapticCue:(GCController*)controller
+                      intensity:(float)intensity
+                      sharpness:(float)sharpness
+{
+  if (!controller)
+    return;
+  ciface::iOS::PlayControllerTransientCue((__bridge const void*)controller, intensity, sharpness);
 }
 
 @end

@@ -417,7 +417,9 @@ internal struct PauseMenuView: View {
       #endif
       // Grab the last live frame for a save thumbnail BEFORE pausing, so a save made
       // from this menu still gets a screenshot even though presenting is about to stop.
-      SaveStateService.capturePausePreview()
+      if !TVEmulationBridge.isPaused() {
+        SaveStateService.capturePausePreview()
+      }
       // onAppear runs again each time a child sheet closes: keep the token we already hold.
       if pauseToken == nil {
         pauseToken = PauseArbiter.shared.adoptPending() ?? PauseArbiter.shared.claim(PauseArbiter.Reason.pauseMenu)
@@ -534,8 +536,7 @@ internal struct PauseMenuView: View {
     // Spec §5.3: Play/Pause on the remote resumes, from any pane.
     .onPlayPauseCommand {
       guard !quitRequestInFlight else { return }
-      PauseArbiter.shared.userResume()
-      onClose()
+      resumeAndClose()
     }
     #endif
     // D16: the pause menu gets the quick-preview picker (tap a card to apply,
@@ -751,8 +752,21 @@ internal struct PauseMenuView: View {
     #endif
   }
 
+  private func resumeAndClose() {
+    let hasGameplayPad = GCController.controllers().contains { !$0.isMenuRemote }
+    if ControllerManager.controllerOnly() && !hasGameplayPad && ControllerManager.shared.disconnectPause != nil {
+      onClose()
+      return
+    }
+    if hasGameplayPad && ControllerManager.shared.disconnectPause != nil {
+      ControllerManager.shared.clearDisconnectPause()
+    }
+    PauseArbiter.shared.userResume()
+    onClose()
+  }
+
   private var closeButton: some View {
-    Button(action: { if !quitRequestInFlight { onClose() } }) {
+    Button(action: { if !quitRequestInFlight { resumeAndClose() } }) {
       Label(L("Close"), systemImage: "xmark")
         .labelStyle(.iconOnly)
         .font(.system(size: 15, weight: .bold))
@@ -781,7 +795,7 @@ internal struct PauseMenuView: View {
     return MenuScreen(model: PauseMenuModelBuilder.touchLayout(pauseMenuModel), style: .cards(columns: columns, compact: compact), onBack: {
       guard !quitRequestInFlight else { return }
       guard BackCoalescer.shouldHonor(openedAt: openedAt, now: Date()) else { return }
-      onClose()
+      resumeAndClose()
     })
     .disabled(confirmUp)
     .allowsHitTesting(!confirmUp)
@@ -922,8 +936,12 @@ internal struct PauseMenuView: View {
         get: { AnyHashable(audioVolume) },
         set: { value in
           guard let percent = value as? Int else { return }
+          if percent > 0 && isMuted {
+            isMuted = QuickMute.toggle()
+          }
           TVEmulationBridge.setAudioVolumePercent(percent)
           audioVolume = percent
+          isMuted = QuickMute.isMuted
         }),
       recording: Binding(get: { recorder.isRecording }, set: { RecordingToggle.set($0) }),
       perfHUD: Binding(get: { performanceControls.state.hud.isEnabled }, set: { performanceControls.apply(.hudEnabled($0)) }),
@@ -977,15 +995,14 @@ internal struct PauseMenuView: View {
       isFlightPreset: isFlightPreset)
     let quick = quickSaveActions
     let actions = PauseMenuActions(
-      resume: { PauseArbiter.shared.userResume(); onClose() },
+      resume: { resumeAndClose() },
       quickSave: quick.save,
       quickLoad: quick.load,
       undoLoad: {
         TVEmulationBridge.undoLoadState()
         canUndoLoadState = TVEmulationBridge.canUndoLoadState()
         EmulationToast.post(L("Restored state before load"))
-        PauseArbiter.shared.userResume()
-        onClose()
+        resumeAndClose()
       },
       screenshot: {
         switch QuickScreenshot.saveFromPausePreview() {
@@ -1027,8 +1044,7 @@ internal struct PauseMenuView: View {
         #else
         RemotePointerBinding.shared.recenter()
         #endif
-        PauseArbiter.shared.userResume()
-        onClose()
+        resumeAndClose()
       },
       openDiscPicker: { pane = .discs },
       openPrimeHack: {
@@ -1049,25 +1065,35 @@ internal struct PauseMenuView: View {
           DOLConfigBridge.setGfxEnhanceAnisotropySamples(16)
           DOLConfigBridge.flushSettingsToDisk()
           EmulationToast.post(L("Quality preset: 3× resolution, 16× AF"))
+          #if os(iOS)
+          PrimeHackThermalStepDown.shared.evaluate()
+          #endif
         } else {
           DOLConfigBridge.setGfxEfbScale(2)
           DOLConfigBridge.setGfxEnhanceAnisotropySamples(4)
           DOLConfigBridge.flushSettingsToDisk()
           EmulationToast.post(L("Flight preset: 2× resolution, 4× AF"))
         }
-        #if os(iOS)
-        PrimeHackThermalStepDown.shared.evaluate()
-        #endif
         performanceControls.refresh()
         refreshLiveSettings()
       })
     var model = PauseMenuModelBuilder.make(state: state, bindings: pauseMenuBindings, actions: actions)
     if performanceControls.state.scalingOverride != .none {
+      #if os(iOS)
+      let thermalScale = PrimeHackThermalStepDown.shared.steppedDownScale
+      #else
+      let thermalScale: Int? = nil
+      #endif
       for section in model.sections.indices {
         for item in model.sections[section].items.indices where model.sections[section].items[item].id == "upscaling" {
           model.sections[section].items[item].isEnabled = false
-          model.sections[section].items[item].badge = performanceControls.state.scalingOverride.badge
-          model.sections[section].items[item].disabledReason = performanceControls.state.scalingDisabledReason.map { L($0) }
+          if let thermalScale {
+            model.sections[section].items[item].badge = "\(thermalScale)× (\(L("Warm")))"
+            model.sections[section].items[item].disabledReason = L("Temporarily lowered while the iPad cools down.")
+          } else {
+            model.sections[section].items[item].badge = performanceControls.state.scalingOverride.badge
+            model.sections[section].items[item].disabledReason = performanceControls.state.scalingDisabledReason.map { L($0) }
+          }
         }
       }
     }

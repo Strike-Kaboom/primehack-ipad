@@ -1,9 +1,13 @@
 // Copyright 2026 PrimeHack for iPad
 // SPDX-License-Identifier: GPL-2.0-or-later
 
+import Combine
 import Foundation
 import GameController
 import SwiftUI
+#if canImport(UIKit)
+import UIKit
+#endif
 
 /// PrimeHack for iPad: when this sideloaded copy stops opening. A sideloaded app carries its
 /// provisioning profile, and once that expires iPadOS refuses to launch the app until it is signed
@@ -14,8 +18,17 @@ enum AppSigningExpiry {
     let expires: Date
   }
 
+  private static let mainBundleValidity: Validity? = parseValidity(bundle: .main)
+
   /// The embedded profile's dates, or nil when the build carries none (Simulator, a store build).
   static func validity(bundle: Bundle = .main) -> Validity? {
+    if bundle === Bundle.main {
+      return mainBundleValidity
+    }
+    return parseValidity(bundle: bundle)
+  }
+
+  private static func parseValidity(bundle: Bundle) -> Validity? {
     guard let url = bundle.url(forResource: "embedded", withExtension: "mobileprovision"),
           let data = try? Data(contentsOf: url),
           // The profile is a CMS envelope around an XML property list: cut the list out by its markers.
@@ -45,12 +58,14 @@ enum AppSigningExpiry {
     guard let signed = AppSigningExpiry.validity() else { return nil }
     let days = daysRemaining(signed, now: now)
     let date = signed.expires.formatted(date: .abbreviated, time: .omitted)
-    let clamped = max(days, 0)
-    let remaining = clamped == 0
+    if days < 0 {
+      return String(format: L("This copy of PrimeHack expired on %@. Keep PrimeHack open in the app switcher until you can re-install it from your computer: if it closes, iPadOS will not reopen it."), date)
+    }
+    let remaining = days == 0
       ? L("expires today")
-      : clamped == 1
+      : days == 1
         ? L("1 day left")
-        : String(format: L("%d days left"), clamped)
+        : String(format: L("%d days left"), days)
     if days <= warningDays(signed) {
       return String(format: L("This copy of PrimeHack is signed until %@ (%@). Re-install it from your computer before then, and before any long trip: once the signature expires the app will not open."), date, remaining)
     }
@@ -855,7 +870,8 @@ enum PrimeHackControlsCardBuilder {
 
 struct PrimeHackControlsCardView: View {
   var body: some View {
-    SettingsLeafScreen(model: PrimeHackControlsCardBuilder.make(), title: L("DualSense Controls Card"), sync: {})
+    let isWii: Bool? = TVEmulationBridge.isRunning() ? TVEmulationBridge.isCurrentSystemWii() : nil
+    SettingsLeafScreen(model: PrimeHackControlsCardBuilder.make(isWii: isWii), title: L("DualSense Controls Card"), sync: {})
   }
 }
 
@@ -985,12 +1001,14 @@ enum PrimeHackTextureScanner {
     let exts: Set<String> = ["dds", "png", "jpg", "jpeg"]
     var results: [PrimeHackTextureFolderSummary] = []
     for folder in entries.sorted(by: { $0.lastPathComponent < $1.lastPathComponent }) {
+      if Task.isCancelled { return results }
       guard (try? folder.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true else { continue }
       var count = 0
       var bytes: UInt64 = 0
       if let enumerator = fm.enumerator(at: folder, includingPropertiesForKeys: [.isRegularFileKey, .fileSizeKey],
                                         options: [.skipsHiddenFiles]) {
         for case let fileURL as URL in enumerator {
+          if Task.isCancelled { return results }
           guard exts.contains(fileURL.pathExtension.lowercased()) else { continue }
           if let vals = try? fileURL.resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey]),
              vals.isRegularFile == true {
@@ -1022,9 +1040,15 @@ struct PrimeHackTextureStatusView: View {
   @State private var evictions: UInt64 = 0
   @State private var folders: [PrimeHackTextureFolderSummary] = []
   @State private var scanning = false
+  @State private var scanTask: Task<Void, Never>?
 
   var body: some View {
     SettingsLeafScreen(model: makeModel(), title: L("HD Texture Pack Status"), sync: sync)
+      .onDisappear {
+        scanTask?.cancel()
+        scanTask = nil
+        scanning = false
+      }
   }
 
   private func sync() {
@@ -1039,8 +1063,10 @@ struct PrimeHackTextureStatusView: View {
     guard !scanning else { return }
     scanning = true
     let root = ModContentInstaller.bridgedTexturesRoot()
-    Task {
+    scanTask?.cancel()
+    scanTask = Task {
       let found = await PrimeHackTextureScanner.scanFolders(root: root)
+      guard !Task.isCancelled else { return }
       await MainActor.run {
         folders = found
         scanning = false
@@ -1114,20 +1140,58 @@ struct PrimeHackPreFlightCheckView: View {
   @State private var controllerBadge = ""
   @State private var deviceBatteryBadge = ""
   @State private var scanning = false
+  @State private var scanTask: Task<Void, Never>?
 
   var body: some View {
     SettingsLeafScreen(model: makeModel(), title: L("Pre-Flight Check"), sync: sync)
+      #if os(iOS)
+      .onReceive(NotificationCenter.default.publisher(for: UIDevice.batteryLevelDidChangeNotification)) { _ in
+        refreshBatteryBadges()
+      }
+      .onReceive(NotificationCenter.default.publisher(for: UIDevice.batteryStateDidChangeNotification)) { _ in
+        refreshBatteryBadges()
+      }
+      #endif
+      .onDisappear {
+        scanTask?.cancel()
+        scanTask = nil
+        scanning = false
+      }
+  }
+
+  private func refreshBatteryBadges() {
+    if let p1 = ControllerBatterySnapshot.readPlayer1() {
+      controllerBadge = p1.isCharging ? "\(p1.percent)% ⚡" : "\(p1.percent)%"
+    } else if GCController.controllers().contains(where: { $0.extendedGamepad != nil }) {
+      controllerBadge = L("Connected")
+    } else {
+      controllerBadge = L("Not connected")
+    }
+    #if os(iOS)
+    let dev = DeviceStatusSnapshot.read()
+    if let pct = dev.batteryPercent {
+      deviceBatteryBadge = dev.isCharging ? "\(pct)% ⚡" : "\(pct)%"
+    } else {
+      deviceBatteryBadge = L("Unknown")
+    }
+    #else
+    deviceBatteryBadge = L("Mains")
+    #endif
   }
 
   private func sync() {
     if let signed = AppSigningExpiry.validity() {
       let days = AppSigningExpiry.daysRemaining(signed)
       let warn = AppSigningExpiry.warningDays(signed)
-      let clamped = max(days, 0)
-      signingBadge = clamped == 0 ? L("Expires today") : (clamped == 1 ? L("1 day left") : String(format: L("%d days left"), clamped))
-      signingDetail = days <= warn
-        ? L("Re-install PrimeHack via Sideloadly before you board so it cannot expire mid-trip.")
-        : L("Signed and valid for offline travel.")
+      if days < 0 {
+        signingBadge = L("EXPIRED")
+        signingDetail = L("Keep PrimeHack open in the app switcher! Once closed, iPadOS will refuse to reopen it until re-installed.")
+      } else {
+        signingBadge = days == 0 ? L("Expires today") : (days == 1 ? L("1 day left") : String(format: L("%d days left"), days))
+        signingDetail = days <= warn
+          ? L("Re-install PrimeHack via Sideloadly before you board so it cannot expire mid-trip.")
+          : L("Signed and valid for offline travel.")
+      }
     } else {
       signingBadge = L("Unknown")
       signingDetail = L("No embedded provisioning profile found.")
@@ -1161,32 +1225,17 @@ struct PrimeHackPreFlightCheckView: View {
       storageBadge = L("Unknown")
     }
 
-    if let p1 = ControllerBatterySnapshot.readPlayer1() {
-      controllerBadge = p1.isCharging ? "\(p1.percent)% ⚡" : "\(p1.percent)%"
-    } else if GCController.controllers().contains(where: { $0.extendedGamepad != nil }) {
-      controllerBadge = L("Connected")
-    } else {
-      controllerBadge = L("Not connected")
-    }
-
-    #if os(iOS)
-    let dev = DeviceStatusSnapshot.read()
-    if let pct = dev.batteryPercent {
-      deviceBatteryBadge = dev.isCharging ? "\(pct)% ⚡" : "\(pct)%"
-    } else {
-      deviceBatteryBadge = L("Unknown")
-    }
-    #else
-    deviceBatteryBadge = L("Mains")
-    #endif
+    refreshBatteryBadges()
 
     guard !scanning else { return }
     scanning = true
     let root = ModContentInstaller.bridgedTexturesRoot()
     let hiresOn = DOLConfigBridge.gfxHiresTextures()
     let prefetchOn = DOLConfigBridge.gfxCacheHiresTextures()
-    Task {
+    scanTask?.cancel()
+    scanTask = Task {
       let packs = await PrimeHackTextureScanner.scanFolders(root: root)
+      guard !Task.isCancelled else { return }
       let totalFiles = packs.reduce(0) { $0 + $1.fileCount }
       let totalBytes = packs.reduce(UInt64(0)) { $0 + $1.totalBytes }
       await MainActor.run {

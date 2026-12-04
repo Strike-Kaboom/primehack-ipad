@@ -56,7 +56,8 @@ enum EcosystemBridge {
   /// it's not one of the ecosystem routes (callers fall through to the
   /// existing `play`/`dsu` handlers).
   static func parse(_ url: URL) -> Request? {
-    guard url.scheme?.lowercased() == EcosystemSchemes.ownScheme,
+    guard let urlScheme = url.scheme?.lowercased(),
+          (urlScheme == EcosystemSchemes.ownScheme || urlScheme == "primehack"),
           let components = URLComponents(url: url, resolvingAgainstBaseURL: false) else {
       return nil
     }

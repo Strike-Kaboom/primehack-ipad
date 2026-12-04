@@ -5,9 +5,6 @@ import Foundation
 import GameController
 import QuartzCore
 import UIKit
-#if canImport(CoreHaptics)
-import CoreHaptics
-#endif
 
 /// PrimeHack for iPad: DualSense adaptive triggers and visor/morph-ball lightbar sync in the
 /// Metroid Prime games.
@@ -143,9 +140,6 @@ final class PrimeHackAdaptiveTriggers {
     var originalLightColor: GCColor?
     var lastDamageCounter: UInt?
     var wasMissilePressed = false
-    #if os(iOS) && canImport(CoreHaptics)
-    var cuePlayer: CueHapticPlayer?
-    #endif
   }
 
   private var states: [ObjectIdentifier: PadState] = [:]
@@ -174,10 +168,8 @@ final class PrimeHackAdaptiveTriggers {
         MainActor.assumeIsolated {
           let triggers = PrimeHackAdaptiveTriggers.shared
           // A disconnect and reconnect can occur between polls.
-          if let changedID, let removed = triggers.states.removeValue(forKey: changedID) {
-            #if os(iOS) && canImport(CoreHaptics)
-            removed.cuePlayer?.stop()
-            #endif
+          if let changedID {
+            triggers.states.removeValue(forKey: changedID)
           }
           triggers.refreshPlayer1Cache()
           triggers.refreshTimer()
@@ -453,19 +445,11 @@ final class PrimeHackAdaptiveTriggers {
                                 state: inout PadState,
                                 baseIntensity: Float,
                                 sharpness: Float) {
-    #if os(iOS) && canImport(CoreHaptics)
+    #if os(iOS)
     guard controller.haptics != nil else { return }
-    let player: CueHapticPlayer
-    if let existing = state.cuePlayer {
-      player = existing
-    } else {
-      let created = CueHapticPlayer(controller: controller)
-      state.cuePlayer = created
-      player = created
-    }
     let strengthScale = Float(Self.rumbleStrengthPercent()) / 100.0
     let intensity = Self.clamp01(baseIntensity * strengthScale)
-    player.play(intensity: intensity, sharpness: sharpness)
+    PrimeHackBridge.playControllerHapticCue(controller, intensity: intensity, sharpness: sharpness)
     #else
     _ = (controller, baseIntensity, sharpness)
     #endif
@@ -630,90 +614,6 @@ final class PrimeHackAdaptiveTriggers {
         controller.light?.color = original
       }
     }
-    #if os(iOS) && canImport(CoreHaptics)
-    for st in states.values {
-      st.cuePlayer?.stop()
-    }
-    #endif
     states.removeAll()
   }
 }
-
-#if os(iOS) && canImport(CoreHaptics)
-/// Owns a controller's transient cue CHHapticEngine exclusively on a dedicated serial queue so
-/// hapticsd XPC startup and playback never block @MainActor during gameplay, with a 5 s backoff
-/// after any failure so an unavailable or interrupted engine is not retried on every hit.
-private final class CueHapticPlayer: @unchecked Sendable {
-  private static let queue = DispatchQueue(label: "com.primehack.cue-haptics", qos: .userInteractive)
-  private weak var controller: GCController?
-  private var engine: CHHapticEngine?
-  private var engineStarted = false
-  private var retryAfter: CFTimeInterval = 0
-  private var stopped = false
-
-  init(controller: GCController) {
-    self.controller = controller
-  }
-
-  func play(intensity: Float, sharpness: Float) {
-    Self.queue.async { [weak self] in
-      guard let self, !self.stopped else { return }
-      let now = CACurrentMediaTime()
-      guard now >= self.retryAfter else { return }
-      guard let haptics = self.controller?.haptics else { return }
-      let engine: CHHapticEngine
-      if let existing = self.engine {
-        engine = existing
-      } else if let created = haptics.createEngine(withLocality: .handles) ?? haptics.createEngine(withLocality: .default) {
-        created.playsHapticsOnly = true
-        created.stoppedHandler = { [weak self] _ in
-          Self.queue.async { self?.engineStarted = false }
-        }
-        created.resetHandler = { [weak self] in
-          Self.queue.async { self?.engineStarted = false }
-        }
-        self.engine = created
-        self.engineStarted = false
-        engine = created
-      } else {
-        self.retryAfter = now + 5.0
-        return
-      }
-      if !self.engineStarted {
-        do {
-          try engine.start()
-          self.engineStarted = true
-        } catch {
-          self.retryAfter = now + 5.0
-          return
-        }
-      }
-      let event = CHHapticEvent(
-        eventType: .hapticTransient,
-        parameters: [
-          CHHapticEventParameter(parameterID: .hapticIntensity, value: intensity),
-          CHHapticEventParameter(parameterID: .hapticSharpness, value: sharpness),
-        ],
-        relativeTime: 0
-      )
-      do {
-        let pattern = try CHHapticPattern(events: [event], parameters: [])
-        let player = try engine.makePlayer(with: pattern)
-        try player.start(atTime: CHHapticTimeImmediate)
-      } catch {
-        self.engineStarted = false
-        self.retryAfter = now + 5.0
-      }
-    }
-  }
-
-  func stop() {
-    Self.queue.async { [self] in
-      self.stopped = true
-      self.engineStarted = false
-      self.engine?.stop(completionHandler: nil)
-      self.engine = nil
-    }
-  }
-}
-#endif

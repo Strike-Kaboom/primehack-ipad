@@ -3,6 +3,8 @@
 
 #import <Foundation/Foundation.h>
 
+@class GCController;
+
 NS_ASSUME_NONNULL_BEGIN
 
 /// PrimeHack's settings (Config keys from Core/Config/MainSettings.h and GraphicsSettings.h),
@@ -156,6 +158,11 @@ NS_SWIFT_NAME(PrimeHackBridge)
 + (uint64_t)hiresCacheActiveCount;
 + (uint64_t)hiresCachePendingCount;
 + (uint64_t)hiresCacheEvictionCount;
+
+// Single-engine DualSense transient haptic cue routed through Motor's HapticsQueue.
++ (void)playControllerHapticCue:(GCController*)controller
+                      intensity:(float)intensity
+                      sharpness:(float)sharpness;
 
 @end
 

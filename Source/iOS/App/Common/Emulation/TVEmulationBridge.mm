@@ -18,6 +18,8 @@
 // C++ Core host messaging
 #include <algorithm>
 #include <atomic>
+#include <chrono>
+#include <condition_variable>
 #include <mutex>
 #include <cerrno>
 #include <sys/stat.h>
@@ -40,6 +42,8 @@
 #include "VideoCommon/FramebufferManager.h"
 #include "VideoCommon/FrameDumper.h"
 #include "VideoCommon/PostProcessing.h"
+#include "VideoCommon/VideoConfig.h"
+#include "UICommon/UICommon.h"
 #include "WiimoteEmu/WiimoteEmu.h"
 #include "InputCommon/ControllerEmu/ControllerEmu.h"
 #import "Core/Config/WiimoteSettings.h"
@@ -234,6 +238,26 @@ static bool IsHistoryPathForGame(NSString* path, NSString* gameID) {
   return CurrentStateSessionIdentifier();
 }
 
+static std::mutex s_resumeSnapshotMutex;
+static std::condition_variable s_resumeSnapshotCV;
+static bool s_resumeSnapshotActive = false;
+static uint64_t s_resumeSnapshotCompletedSeq = 0;
+
+namespace {
+struct ResumeSnapshotActiveScope {
+  bool released = false;
+  void Release() {
+    if (released)
+      return;
+    released = true;
+    std::lock_guard<std::mutex> lk(s_resumeSnapshotMutex);
+    s_resumeSnapshotActive = false;
+    s_resumeSnapshotCV.notify_all();
+  }
+  ~ResumeSnapshotActiveScope() { Release(); }
+};
+}  // namespace
+
 + (BOOL)stopForUserWithSavedStatePath:(NSString*)savedStatePath expectedGameID:(NSString*)expectedGameID expectedSessionIdentifier:(uint64_t)session {
   auto& system = Core::System::GetInstance();
   NSString* autoPath = nil;
@@ -260,6 +284,17 @@ static bool IsHistoryPathForGame(NSString* path, NSString* gameID) {
       return NO;
     }
   }
+  // Block any new .auto checkpoint and drain all in-flight state compression workers + memcard
+  // flushes OUTSIDE CPUThreadGuard (never call FlushUnsavedData inside CPUThreadGuard, which would
+  // invert s_state_saves_in_progress -> s_core_mutex lock order).
+  {
+    std::unique_lock<std::mutex> lk(s_resumeSnapshotMutex);
+    s_resumeSnapshotCV.wait(lk, [] { return !s_resumeSnapshotActive; });
+    s_resumeSnapshotActive = true;
+  }
+  ResumeSnapshotActiveScope stopSnapshotScope;
+  UICommon::FlushUnsavedData();
+
   const Core::CPUThreadGuard guard(system);
   if (session != CurrentStateSessionIdentifier() ||
       (expectedGameID.length > 0 && ![[self currentGameID] isEqualToString:expectedGameID])) {
@@ -548,13 +583,71 @@ static void RunPauseRequestAsync(Core::State from, Core::State to) {
 
 + (BOOL)saveStateToPath:(NSString*)path wait:(BOOL)wait {
   (void)wait;
-  if (path.length == 0 || !StateOperationAllowed(Core::System::GetInstance(), "path save"))
+  auto& system = Core::System::GetInstance();
+  if (path.length == 0 || !StateOperationAllowed(system, "path save"))
     return NO;
-  return State::SaveAsAndWait(Core::System::GetInstance(), std::string(path.fileSystemRepresentation));
+  std::future<bool> completion;
+  {
+    const Core::CPUThreadGuard guard(system);
+    if (!StateOperationAllowed(system, "path save"))
+      return NO;
+    completion = State::SaveAsWithResult(system, std::string(path.fileSystemRepresentation));
+  }
+  return completion.valid() ? completion.get() : NO;
 }
 
 // The state session whose boot-time resume has been applied. 0 matches no session.
 static std::atomic<uint64_t> s_resumeSettledSession{0};
+
++ (void)setVideoAppInBackground:(BOOL)inBackground {
+  SetVideoAppInBackground(inBackground ? true : false);
+}
+
++ (void)quiesceForBackgroundWithTimeoutMs:(NSInteger)timeoutMs {
+  const int64_t clampedMs = std::max<int64_t>(50, static_cast<int64_t>(timeoutMs));
+  {
+    std::unique_lock<std::mutex> lk(s_resumeSnapshotMutex);
+    s_resumeSnapshotCV.wait_for(lk, std::chrono::milliseconds(clampedMs), [] {
+      return !s_resumeSnapshotActive;
+    });
+  }
+
+  auto& system = Core::System::GetInstance();
+  if (Core::IsRunning(system)) {
+    // Capture generation BEFORE dispatch_async (matching RunPauseRequestAsync) and fence against
+    // timeout so a delayed worker after a foreground resumeAsync() can never pause an active game.
+    const uint64_t generation = s_pauseRequestGeneration.fetch_add(1) + 1;
+    auto timedOut = std::make_shared<std::atomic<bool>>(false);
+    dispatch_semaphore_t settled = dispatch_semaphore_create(0);
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INTERACTIVE, 0), ^{
+      {
+        std::lock_guard<std::mutex> lock(s_pauseRequestMutex);
+        auto& sys = Core::System::GetInstance();
+        if (!timedOut->load(std::memory_order_acquire) &&
+            generation == s_pauseRequestGeneration.load() && Core::IsRunning(sys)) {
+          Core::SetState(sys, Core::State::Paused);
+        }
+        SettlePauseGeneration(generation);
+      }
+      auto& sys = Core::System::GetInstance();
+      if (!timedOut->load(std::memory_order_acquire) &&
+          generation == s_pauseRequestGeneration.load() && Core::IsRunning(sys) &&
+          Core::GetState(sys) == Core::State::Paused) {
+        // Core::SetState(Paused) only sets s_stepping on the CPU thread; briefly acquiring
+        // CPUThreadGuard while already Paused runs Fifo::PauseAndLock() to drain and park the
+        // Dual-Core GPU thread and leaves both paused on unlock.
+        const Core::CPUThreadGuard guard(sys);
+      }
+      dispatch_semaphore_signal(settled);
+    });
+    if (dispatch_semaphore_wait(
+            settled, dispatch_time(DISPATCH_TIME_NOW, clampedMs * (int64_t)NSEC_PER_MSEC)) != 0) {
+      timedOut->store(true, std::memory_order_release);
+    }
+  }
+
+  SetVideoAppInBackground(true);
+}
 
 + (void)markResumeSettledAfterRequestedLoads {
   // Host jobs queued from one thread run in order, so this runs after a load requested just
@@ -587,21 +680,54 @@ static std::atomic<uint64_t> s_resumeSettledSession{0};
     signalOnce();
     return NO;
   }
+
+  {
+    std::unique_lock<std::mutex> lk(s_resumeSnapshotMutex);
+    if (s_resumeSnapshotActive) {
+      if (!copiedSignal) {
+        // Periodic or battery checkpoint while another .auto snapshot is already capturing: skip.
+        return NO;
+      }
+      const uint64_t seqBefore = s_resumeSnapshotCompletedSeq;
+      s_resumeSnapshotCV.wait_for(lk, std::chrono::milliseconds(600), [&] {
+        return !s_resumeSnapshotActive || (shouldCancel && shouldCancel());
+      });
+      if (!s_resumeSnapshotActive && s_resumeSnapshotCompletedSeq != seqBefore) {
+        signalOnce();
+        return YES;
+      }
+      if (s_resumeSnapshotActive || (shouldCancel && shouldCancel())) {
+        signalOnce();
+        return NO;
+      }
+    }
+    s_resumeSnapshotActive = true;
+  }
+
+  ResumeSnapshotActiveScope activeScope;
+
   std::future<bool> completion;
   {
     const Core::CPUThreadGuard guard(system);
     if ((shouldCancel && shouldCancel()) || !Core::IsRunning(system) ||
         s_resumeSettledSession.load() != CurrentStateSessionIdentifier()) {
+      activeScope.Release();
       signalOnce();
       return NO;
     }
     NSString* autoPath = [self autoStateFilePath];
     if (autoPath.length == 0) {
+      activeScope.Release();
       signalOnce();
       return NO;
     }
     completion = State::SaveAsWithResult(system, std::string(autoPath.fileSystemRepresentation));
+    if (completion.valid()) {
+      std::lock_guard<std::mutex> lk(s_resumeSnapshotMutex);
+      ++s_resumeSnapshotCompletedSeq;
+    }
   } // The CPU/Metal snapshot is captured; waiting for LZ4 + disk never holds the CPU lock.
+  activeScope.Release();
   signalOnce();
   return completion.valid() ? completion.get() : NO;
 }

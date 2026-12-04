@@ -50,6 +50,10 @@ typedef NS_ENUM(NSInteger, TVDiscChangeResult) {
 + (BOOL)isPaused;
 /// True while a `pauseAsync` / `resumeAsync` is still waiting on the host queue or inside its state change.
 + (BOOL)hasQueuedPauseRequest;
++ (void)setVideoAppInBackground:(BOOL)inBackground;
+/// Synchronously settles core pause + Dual-Core GPU thread quiescing (up to `timeoutMs`) and marks
+/// the video backend backgrounded so no Metal command buffers are committed in `.background`.
++ (void)quiesceForBackgroundWithTimeoutMs:(NSInteger)timeoutMs;
 /// The console's reset button: the running game restarts from power-on. Resumes a paused core,
 /// because a reset only takes effect while the CPU runs. No-op when nothing is running.
 + (void)resetSystem;

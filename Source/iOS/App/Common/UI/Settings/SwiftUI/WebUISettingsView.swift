@@ -18,6 +18,8 @@ struct WebUISettingsView: View {
   #if os(iOS)
   @State private var showSafari = false
   @State private var safariURL: URL?
+  @State private var requestedServerAccess = false
+  @State private var safariAccessHeld = false
   #endif
 
   /// `startServers()` binds asynchronously, so the URL can still be nil when Settings appears.
@@ -50,9 +52,34 @@ struct WebUISettingsView: View {
       }
     }
     .navigationTitle(L("Web UI & WebDAV"))
+    .onAppear {
+      if !requestedServerAccess {
+        requestedServerAccess = true
+        NotificationCenter.default.post(name: Notification.Name(PVWebServerUserAccessRequestedNotificationName), object: nil)
+      }
+    }
+    .onDisappear {
+      if requestedServerAccess {
+        requestedServerAccess = false
+        NotificationCenter.default.post(name: Notification.Name(PVWebServerUserAccessReleasedNotificationName), object: nil)
+      }
+    }
     .task { await refresh() }
-    .sheet(isPresented: $showSafari) {
-      if let url = safariURL { SafariView(url: url) }
+    .sheet(isPresented: $showSafari, onDismiss: {
+      if safariAccessHeld {
+        safariAccessHeld = false
+        NotificationCenter.default.post(name: Notification.Name(PVWebServerUserAccessReleasedNotificationName), object: nil)
+      }
+    }) {
+      if let url = safariURL {
+        SafariView(url: url)
+          .onDisappear {
+            if safariAccessHeld {
+              safariAccessHeld = false
+              NotificationCenter.default.post(name: Notification.Name(PVWebServerUserAccessReleasedNotificationName), object: nil)
+            }
+          }
+      }
     }
     #endif
   }
@@ -65,6 +92,10 @@ struct WebUISettingsView: View {
     } else {
       Button {
         guard let url = URL(string: webURLDisplay) else { return }
+        if !safariAccessHeld {
+          safariAccessHeld = true
+          NotificationCenter.default.post(name: Notification.Name(PVWebServerUserAccessRequestedNotificationName), object: nil)
+        }
         safariURL = url
         showSafari = true
       } label: {

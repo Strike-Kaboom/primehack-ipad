@@ -50,6 +50,11 @@ final class WebServerLifecycleService: NSObject, UIApplicationDelegate {
     private let lock = NSLock()
     private var policy = WebServerLifecyclePolicy()
     private var observers: [NSObjectProtocol] = []
+    private var userAccessCount = 0
+    private var continuityCount = 0
+    private var uploadsCount = 0
+    private var serverDesiredByPolicy = false
+    private var startInFlightUntil: Date = .distantPast
 
     func application(
         _ application: UIApplication,
@@ -129,11 +134,68 @@ final class WebServerLifecycleService: NSObject, UIApplicationDelegate {
     }
 
     private func apply(_ event: WebServerLifecycleEvent) {
+        let isRunningNow = PVWebServer.shared.isWWWUploadServerRunning
         lock.lock()
-        let action = policy.handle(event, serverIsRunning: PVWebServer.shared.isWWWUploadServerRunning)
+        switch event {
+        case .userRequestedAccess:
+            userAccessCount += 1
+        case .userReleasedAccess:
+            userAccessCount = max(0, userAccessCount - 1)
+        case .continuitySessionBegan:
+            continuityCount += 1
+        case .continuitySessionEnded:
+            continuityCount = max(0, continuityCount - 1)
+        case .uploadStarted:
+            uploadsCount += 1
+        case .uploadEnded:
+            uploadsCount = max(0, uploadsCount - 1)
+        default:
+            break
+        }
+        let now = Date()
+        if isRunningNow {
+            startInFlightUntil = .distantPast
+        }
+        let startInFlight = !isRunningNow && now < startInFlightUntil
+        let policyRunning: Bool
+        switch event {
+        case .appBackgrounded, .emulationWillStart:
+            policyRunning = isRunningNow || startInFlight || serverDesiredByPolicy
+        default:
+            policyRunning = isRunningNow || startInFlight
+        }
+        let action = policy.handle(event, serverIsRunning: policyRunning)
+        switch action {
+        case .start:
+            serverDesiredByPolicy = true
+        case .stop:
+            serverDesiredByPolicy = false
+        case .none:
+            break
+        }
+        #if os(iOS)
+        // PrimeHack for iPad: never expose an unauthenticated HTTP/WebDAV listener on public
+        // airplane/airport Wi-Fi just because the library opened. Start only when explicitly
+        // requested (Add Games, Web Import, Settings > Web UI, Continuity, or an active upload).
+        let shouldRun = serverDesiredByPolicy &&
+            (userAccessCount > 0 || continuityCount > 0 || uploadsCount > 0)
+        #else
+        let shouldRun = serverDesiredByPolicy
+        #endif
+
+        let command: WebServerLifecycleAction
+        if shouldRun && !isRunningNow && !startInFlight {
+            startInFlightUntil = now.addingTimeInterval(1.0)
+            command = .start
+        } else if !shouldRun && (isRunningNow || startInFlight) {
+            startInFlightUntil = .distantPast
+            command = .stop
+        } else {
+            command = .none
+        }
         lock.unlock()
 
-        switch action {
+        switch command {
         case .start:
             // A listener that died (not one we stopped) leaves its `_webdav._tcp`
             // record published on the old port until `stopServers()`, and the port
@@ -141,8 +203,28 @@ final class WebServerLifecycleService: NSObject, UIApplicationDelegate {
             PVWebServer.shared.stopServers()
             PVWebServer.shared.preferredPorts = ICubeServerPorts.candidates
             PVWebServer.shared.startServers()
-        case .stop: PVWebServer.shared.stopServers()
-        case .none: break
+        case .stop:
+            PVWebServer.shared.stopServers()
+            // Guard against async NWListener bind completing right after stopServers() on fast boot.
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { [weak self] in
+                guard let self else { return }
+                self.lock.lock()
+                let stillStopped = !(self.serverDesiredByPolicy &&
+                    (self.userAccessCount > 0 || self.continuityCount > 0 || self.uploadsCount > 0))
+                self.lock.unlock()
+                #if os(iOS)
+                let shouldStopLateBind = stillStopped
+                #else
+                self.lock.lock()
+                let shouldStopLateBind = !self.serverDesiredByPolicy
+                self.lock.unlock()
+                #endif
+                if shouldStopLateBind && PVWebServer.shared.isWWWUploadServerRunning {
+                    PVWebServer.shared.stopServers()
+                }
+            }
+        case .none:
+            break
         }
     }
 }

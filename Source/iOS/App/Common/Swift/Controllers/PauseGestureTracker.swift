@@ -333,8 +333,12 @@ final class PauseGestureTracker {
       #if canImport(ActivityKit) && !targetEnvironment(macCatalyst)
       GameActivityManager.update(isPaused: true, elapsedSeconds: 0)
       #endif
-      // Pause the instant Menu is pressed; `PauseMenuView.onAppear` adopts this token a few frames later.
-      MainActor.assumeIsolated { PauseArbiter.shared.claimPending(PauseArbiter.Reason.pauseMenuRequest) }
+      // Grab the last live frame BEFORE pausing so saves from the pause menu get a real thumbnail,
+      // then pause immediately; `PauseMenuView.onAppear` adopts this token a few frames later.
+      MainActor.assumeIsolated {
+        SaveStateService.capturePausePreview()
+        PauseArbiter.shared.claimPending(PauseArbiter.Reason.pauseMenuRequest)
+      }
       NotificationCenter.default.post(name: Notification.Name("DOLShowPauseMenu"), object: nil)
     }
   }

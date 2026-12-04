@@ -1,4 +1,5 @@
 import Foundation
+import ImageIO
 import UIKit
 
 public protocol SaveStateProviding {
@@ -111,10 +112,24 @@ public final class FilesystemSaveStateProvider: SaveStateProviding {
   }
 
   public func thumbnail(for state: SaveStateInfo) async -> UIImage? {
-    if let url = state.thumbnailURL, let data = try? Data(contentsOf: url), let img = await UIImage(data: data, scale: UIScreen.main.scale) {
-      return img
-    }
-    return nil
+    guard let url = state.thumbnailURL else { return nil }
+    return await Task.detached(priority: .utility) {
+      let srcOptions: [CFString: Any] = [kCGImageSourceShouldCache: false]
+      guard let source = CGImageSourceCreateWithURL(url as CFURL, srcOptions as CFDictionary) else {
+        return nil
+      }
+      let thumbOptions: [CFString: Any] = [
+        kCGImageSourceCreateThumbnailFromImageAlways: true,
+        kCGImageSourceCreateThumbnailWithTransform: true,
+        kCGImageSourceShouldCacheImmediately: true,
+        kCGImageSourceShouldCache: false,
+        kCGImageSourceThumbnailMaxPixelSize: 480,
+      ]
+      guard let cgImage = CGImageSourceCreateThumbnailAtIndex(source, 0, thumbOptions as CFDictionary) else {
+        return nil
+      }
+      return UIImage(cgImage: cgImage)
+    }.value
   }
 
   public func delete(state: SaveStateInfo) throws {

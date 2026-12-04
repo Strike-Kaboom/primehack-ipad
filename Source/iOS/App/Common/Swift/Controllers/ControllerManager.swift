@@ -367,16 +367,20 @@ final class ControllerManager: NSObject, ObservableObject {
               self.assignmentService.assign(qualifier: connectedQualifier, toPlayer: pending.port, system: pendingSystem)
             }
           }
-          if PrimeHackFlightOptions.pauseAfterSleep() {
+          let onlyDisconnectHold = MainActor.assumeIsolated {
+            PauseArbiter.shared.holders == [PauseArbiter.Reason.disconnect]
+          }
+          if PrimeHackFlightOptions.pauseAfterSleep() && onlyDisconnectHold {
             // PrimeHack for iPad: keep paused until the player presses a button so gameplay
             // never restarts unexpectedly under their thumbs right as the pad reconnects.
+            // Skip when another pause holder (such as PauseMenuView after sleep) already owns the
+            // screen so the player never has to dismiss both the Pause Menu and the reconnect banner.
             var updated = pending
             updated.awaitingResumeInput = true
             self.disconnectPause = updated
             self.startReconnectWaitTimer(for: c)
           } else {
-            self.disconnectPause = nil
-            MainActor.assumeIsolated { PauseArbiter.shared.release(reason: PauseArbiter.Reason.disconnect) }
+            self.clearDisconnectPause()
           }
           self.controllerConnectedSubject.send(c)
           if connectedQualifier != pending.qualifier {
