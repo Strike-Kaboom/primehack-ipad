@@ -28,29 +28,29 @@ class JitBase;
 struct JitBlockData
 {
   // Memory range this code block takes up in near and far code caches.
-  u8* near_begin;
-  u8* near_end;
-  u8* far_begin;
-  u8* far_end;
+  u8* near_begin = nullptr;
+  u8* near_end = nullptr;
+  u8* far_begin = nullptr;
+  u8* far_end = nullptr;
 
   // The normal entry point for the block, returned by Dispatch().
-  u8* normalEntry;
+  u8* normalEntry = nullptr;
 
   // The features that this block was compiled with support for.
-  CPUEmuFeatureFlags feature_flags;
+  CPUEmuFeatureFlags feature_flags = 0;
   // The effective address (PC) for the beginning of the block.
-  u32 effectiveAddress;
+  u32 effectiveAddress = 0;
   // The physical address of the code represented by this block.
   // Various maps in the cache are indexed by this (block_map
   // and valid_block in particular). This is useful because of
   // of the way the instruction cache works on PowerPC.
-  u32 physicalAddress;
+  u32 physicalAddress = 0;
   // The number of PPC instructions represented by this block. Mostly
   // useful for logging.
-  u32 originalSize;
+  u32 originalSize = 0;
   // This tracks the position of this block within the fast block cache.
   // We only allow each block to have one map entry.
-  size_t fast_block_map_index;
+  size_t fast_block_map_index = 0;
 };
 static_assert(std::is_standard_layout_v<JitBlockData>, "JitBlockData must have a standard layout");
 

@@ -309,6 +309,7 @@ GCMemcardDirectory::~GCMemcardDirectory()
 
 s32 GCMemcardDirectory::Read(u32 src_address, s32 length, u8* dest_address)
 {
+  std::unique_lock l(m_write_mutex);
   const s32 block = src_address / Memcard::BLOCK_SIZE;
   const u32 offset = src_address % Memcard::BLOCK_SIZE;
   s32 extra = 0;  // used for read calls that are across multiple blocks
@@ -360,7 +361,10 @@ s32 GCMemcardDirectory::Read(u32 src_address, s32 length, u8* dest_address)
 
   memcpy(dest_address, m_last_block_address + offset, length);
   if (extra)
+  {
+    l.unlock();
     extra = Read(src_address + length, extra, dest_address + length);
+  }
   return length + extra;
 }
 
@@ -440,6 +444,7 @@ void GCMemcardDirectory::ClearBlock(u32 address)
     return;
   }
 
+  std::unique_lock l(m_write_mutex);
   const u32 block = address / Memcard::BLOCK_SIZE;
   INFO_LOG_FMT(EXPANSIONINTERFACE, "Clearing block {}", block);
   switch (block)
@@ -679,8 +684,9 @@ void GCMemcardDirectory::FlushToFile()
           for (const Memcard::GCMBlock& block : save.m_save_data)
             gci.WriteBytes(block.m_block.data(), Memcard::BLOCK_SIZE);
 
-          // Close() flushes stdio and reports any failed write above.
-          if (gci.Close() && File::Rename(temp_filename, save.m_filename))
+          // Sync() flushes stdio + fsyncs to physical storage before atomic Rename().
+          const bool synced = gci.Sync();
+          if (gci.Close() && synced && File::Rename(temp_filename, save.m_filename))
           {
             Core::DisplayMessage("Wrote save contents to GCI Folder", 4000);
           }

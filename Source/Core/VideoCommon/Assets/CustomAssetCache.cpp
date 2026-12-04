@@ -3,6 +3,8 @@
 
 #include "VideoCommon/Assets/CustomAssetCache.h"
 
+#include <algorithm>
+
 #ifdef IPHONEOS
 #include <os/proc.h>
 #endif
@@ -26,11 +28,12 @@ void CustomAssetCache::Initialize()
 
   m_max_ram_available = sys_mem - keep_unused_mem;
 #ifdef IPHONEOS
-  // PrimeHack for iPad: stay well below the per-app Jetsam limit so large HD texture packs
-  // evict cleanly instead of getting the app killed mid-game.
+  // PrimeHack for iPad: iOS unified memory counts both CustomAssetCache CPU buffers and
+  // TextureCacheBase MTLTextures against os_proc_available_memory(), so cap CPU asset staging
+  // at 1/4 of available process memory to stay well clear of Jetsam during multi-hour sessions.
   const size_t proc_avail = os_proc_available_memory();
   if (proc_avail > 0)
-    m_max_ram_available = std::min<u64>(m_max_ram_available, static_cast<u64>(proc_avail / 2));
+    m_max_ram_available = std::min<u64>(m_max_ram_available, static_cast<u64>(proc_avail / 4));
 #endif
 
   if (m_max_ram_available == 0)
@@ -94,7 +97,34 @@ void CustomAssetCache::MarkAssetPending(CustomAsset* asset)
 
 void CustomAssetCache::MarkAssetActive(CustomAsset* asset)
 {
+  const auto it = m_asset_handle_to_data.find(asset->GetHandle());
+  if (it == m_asset_handle_to_data.end() ||
+      it->second.load_status != AssetData::LoadStatus::LoadFinished)
+  {
+    return;
+  }
   m_active_assets.MakeAssetHighestPriority(asset->GetHandle(), asset);
+}
+
+void CustomAssetCache::EvictAssets(std::span<const std::size_t> handles)
+{
+  ApplyLoadResults(m_asset_loader.QuiesceAndReset());
+  for (const std::size_t handle : handles)
+  {
+    m_pending_assets.RemoveAsset(handle);
+    m_active_assets.RemoveAsset(handle);
+    const auto it = m_asset_handle_to_data.find(handle);
+    if (it == m_asset_handle_to_data.end())
+      continue;
+    AssetData& asset_data = it->second;
+    for (const auto& listener : asset_data.listeners)
+      listener->AssetUnloaded();
+    const std::size_t bytes_unloaded = asset_data.asset->Unload();
+    m_ram_used = (bytes_unloaded <= m_ram_used) ? (m_ram_used - bytes_unloaded) : 0;
+    asset_data.load_status = AssetData::LoadStatus::Unloaded;
+    asset_data.load_request_time = {};
+  }
+  PublishStats();
 }
 
 void CustomAssetCache::Update()
@@ -147,8 +177,11 @@ void CustomAssetCache::ProcessDirtyAssets()
 
 void CustomAssetCache::ProcessLoadedAssets()
 {
-  const auto load_results = m_asset_loader.TakeLoadResults();
+  ApplyLoadResults(m_asset_loader.TakeLoadResults());
+}
 
+void CustomAssetCache::ApplyLoadResults(const CustomAssetLoader::LoadResults& load_results)
+{
   // Update the ram with the change in memory from the loader
   //
   // Note: Assets with outstanding reload requests will have
@@ -157,7 +190,8 @@ void CustomAssetCache::ProcessLoadedAssets()
   // the new data loaded from the loader in the asset's shared_ptr)
   // This temporary duplication will not be reflected in the
   // resource manager's ram used
-  m_ram_used += load_results.change_in_memory;
+  m_ram_used =
+      static_cast<u64>(std::max<s64>(0, static_cast<s64>(m_ram_used) + load_results.change_in_memory));
 
   for (const auto& [handle, load_successful] : load_results.asset_handles)
   {
@@ -215,7 +249,7 @@ void CustomAssetCache::RemoveAssetsUntilBelowMemoryLimit()
 
     // Remove the asset's copy
     const std::size_t bytes_unloaded = asset_data.asset->Unload();
-    m_ram_used -= bytes_unloaded;
+    m_ram_used = (bytes_unloaded <= m_ram_used) ? (m_ram_used - bytes_unloaded) : 0;
     ++m_eviction_count;
 
     asset_data.load_status = AssetData::LoadStatus::Unloaded;

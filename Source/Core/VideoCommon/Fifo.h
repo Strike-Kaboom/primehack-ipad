@@ -141,10 +141,10 @@ private:
   Common::Event m_sync_wakeup_event;
 
   std::optional<Config::ConfigChangedCallbackID> m_config_callback_id = std::nullopt;
-  bool m_config_sync_gpu = false;
-  int m_config_sync_gpu_max_distance = 0;
-  int m_config_sync_gpu_min_distance = 0;
-  float m_config_sync_gpu_overclock = 0.0f;
+  std::atomic<bool> m_config_sync_gpu{false};
+  std::atomic<int> m_config_sync_gpu_max_distance{0};
+  std::atomic<int> m_config_sync_gpu_min_distance{0};
+  std::atomic<float> m_config_sync_gpu_overclock{1.0f};
 
   Core::System& m_system;
 };

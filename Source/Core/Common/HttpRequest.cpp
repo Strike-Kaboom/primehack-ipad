@@ -357,8 +357,9 @@ HttpRequest::Response HttpRequest::Impl::Fetch(const std::string& url, Method me
   curl_easy_setopt(m_curl.get(), CURLOPT_HEADERFUNCTION, header_callback);
   curl_easy_setopt(m_curl.get(), CURLOPT_HEADERDATA, static_cast<void*>(&m_response_headers));
 
-  // Auto pre-resolve host to avoid curl's threaded resolver issues
-#if !defined(_WIN32)
+  // Auto pre-resolve host to avoid curl's threaded resolver issues on non-Apple POSIX.
+  // Skip on iOS/tvOS where blocking getaddrinfo() ignores CURLOPT_TIMEOUT_MS on captive Wi-Fi.
+#if !defined(_WIN32) && !(defined(__APPLE__) && (TARGET_OS_IOS || TARGET_OS_TV))
   {
     size_t scheme_pos = url.find("://");
     std::string scheme = scheme_pos != std::string::npos ? url.substr(0, scheme_pos) : std::string();
@@ -394,81 +395,88 @@ HttpRequest::Response HttpRequest::Impl::Fetch(const std::string& url, Method me
     ERROR_LOG_FMT(COMMON, "Failed to {} {}: {}", type, url, m_error_string);
 
 #if defined(__APPLE__) && (TARGET_OS_IOS || TARGET_OS_TV)
-    // Fallback to CFNetwork (system stack) on iOS/tvOS. curl failed (TLS/cert,
-    // DNS, redirect, etc.); retry through the OS HTTP stack, which uses the
-    // system trust store and follows redirects automatically.
-    CFStringRef cf_url_str = CFStringCreateWithCString(kCFAllocatorDefault, url.c_str(), kCFStringEncodingUTF8);
-    if (cf_url_str)
+    // Fallback to CFNetwork on iOS/tvOS strictly for TLS/certificate trust failures where the
+    // system trust store can succeed. Never retry DNS/connect/timeout errors through synchronous
+    // CFReadStreamRead, which has no timeout and stalls up to 60s on offline or captive Wi-Fi.
+    if (res == CURLE_SSL_CONNECT_ERROR || res == CURLE_PEER_FAILED_VERIFICATION ||
+        res == CURLE_SSL_CACERT_BADFILE || res == CURLE_SSL_CERTPROBLEM)
     {
-      CFURLRef cf_url = CFURLCreateWithString(kCFAllocatorDefault, cf_url_str, nullptr);
-      if (cf_url)
+      CFStringRef cf_url_str =
+          CFStringCreateWithCString(kCFAllocatorDefault, url.c_str(), kCFStringEncodingUTF8);
+      if (cf_url_str)
       {
-        CFStringRef cf_method = CFStringCreateWithCString(kCFAllocatorDefault, type, kCFStringEncodingUTF8);
-        CFHTTPMessageRef req = CFHTTPMessageCreateRequest(kCFAllocatorDefault, cf_method, cf_url, kCFHTTPVersion1_1);
-        if (req)
+        CFURLRef cf_url = CFURLCreateWithString(kCFAllocatorDefault, cf_url_str, nullptr);
+        if (cf_url)
         {
-          // Minimal headers
-          CFHTTPMessageSetHeaderFieldValue(req, CFSTR("User-Agent"), CFSTR("Dolphin/CFNetwork"));
-          CFHTTPMessageSetHeaderFieldValue(req, CFSTR("Accept"), CFSTR("application/json"));
-          if (method == Method::POST && payload && size > 0)
+          CFStringRef cf_method =
+              CFStringCreateWithCString(kCFAllocatorDefault, type, kCFStringEncodingUTF8);
+          CFHTTPMessageRef req =
+              CFHTTPMessageCreateRequest(kCFAllocatorDefault, cf_method, cf_url, kCFHTTPVersion1_1);
+          if (req)
           {
-            CFDataRef body = CFDataCreate(kCFAllocatorDefault, payload, size);
-            if (body)
+            CFHTTPMessageSetHeaderFieldValue(req, CFSTR("User-Agent"), CFSTR("Dolphin/CFNetwork"));
+            CFHTTPMessageSetHeaderFieldValue(req, CFSTR("Accept"), CFSTR("application/json"));
+            if (method == Method::POST && payload && size > 0)
             {
-              // Ensure RA/PHP parses form body like curl would
-              CFHTTPMessageSetHeaderFieldValue(req, CFSTR("Content-Type"),
-                                               CFSTR("application/x-www-form-urlencoded; charset=utf-8"));
-              CFHTTPMessageSetBody(req, body);
-              CFRelease(body);
+              CFDataRef body = CFDataCreate(kCFAllocatorDefault, payload, size);
+              if (body)
+              {
+                CFHTTPMessageSetHeaderFieldValue(
+                    req, CFSTR("Content-Type"),
+                    CFSTR("application/x-www-form-urlencoded; charset=utf-8"));
+                CFHTTPMessageSetBody(req, body);
+                CFRelease(body);
+              }
             }
-          }
 
-          CFReadStreamRef stream = CFReadStreamCreateForHTTPRequest(kCFAllocatorDefault, req);
-          if (stream)
-          {
-            Boolean autoRedirect = true;
-            CFReadStreamSetProperty(stream, kCFStreamPropertyHTTPShouldAutoredirect, autoRedirect ? kCFBooleanTrue : kCFBooleanFalse);
-            if (CFReadStreamOpen(stream))
+            CFReadStreamRef stream = CFReadStreamCreateForHTTPRequest(kCFAllocatorDefault, req);
+            if (stream)
             {
-              std::vector<u8> alt_buffer;
-              u8 tmp[4096];
-              CFIndex r = 0;
-              while ((r = CFReadStreamRead(stream, (UInt8*)tmp, sizeof(tmp))) > 0)
+              CFReadStreamSetProperty(stream, kCFStreamPropertyHTTPShouldAutoredirect,
+                                      kCFBooleanTrue);
+              if (CFReadStreamOpen(stream))
               {
-                alt_buffer.insert(alt_buffer.end(), tmp, tmp + r);
-              }
-              CFTypeRef resp_cf = CFReadStreamCopyProperty(stream, kCFStreamPropertyHTTPResponseHeader);
-              long code = 0;
-              if (resp_cf)
-              {
-                CFHTTPMessageRef resp = (CFHTTPMessageRef)resp_cf;
-                code = CFHTTPMessageGetResponseStatusCode(resp);
-                CFRelease(resp_cf);
-              }
-              CFReadStreamClose(stream);
-              CFRelease(stream);
-              CFRelease(req);
-              CFRelease(cf_method);
-              CFRelease(cf_url);
-              CFRelease(cf_url_str);
+                std::vector<u8> alt_buffer;
+                u8 tmp[4096];
+                CFIndex r = 0;
+                while ((r = CFReadStreamRead(stream, (UInt8*)tmp, sizeof(tmp))) > 0)
+                {
+                  alt_buffer.insert(alt_buffer.end(), tmp, tmp + r);
+                }
+                CFTypeRef resp_cf =
+                    CFReadStreamCopyProperty(stream, kCFStreamPropertyHTTPResponseHeader);
+                long code = 0;
+                if (resp_cf)
+                {
+                  CFHTTPMessageRef resp = (CFHTTPMessageRef)resp_cf;
+                  code = CFHTTPMessageGetResponseStatusCode(resp);
+                  CFRelease(resp_cf);
+                }
+                CFReadStreamClose(stream);
+                CFRelease(stream);
+                CFRelease(req);
+                CFRelease(cf_method);
+                CFRelease(cf_url);
+                CFRelease(cf_url_str);
 
-              fprintf(stderr, "[HTTP] CFNetwork fallback %s %s -> %ld with %zu bytes\n", type, url.c_str(), code, alt_buffer.size());
+                if (codes == AllowedReturnCodes::All)
+                  return alt_buffer;
 
-              if (codes == AllowedReturnCodes::All)
+                if (code != 200)
+                  return {};
+
                 return alt_buffer;
-
-              if (code != 200)
-                return {};
-
-              return alt_buffer;
+              }
+              CFRelease(stream);
             }
-            CFRelease(stream);
+            CFRelease(req);
           }
-          CFRelease(req);
+          CFRelease(cf_method);
         }
-        CFRelease(cf_method);
+        CFRelease(cf_url);
       }
-      CFRelease(cf_url);
+      if (cf_url_str)
+        CFRelease(cf_url_str);
     }
 #endif
     return {};

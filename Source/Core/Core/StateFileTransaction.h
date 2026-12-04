@@ -30,8 +30,8 @@ CommitStateFileResult CommitStateFile(FileOps& files, const std::string& tempora
   }
 
   // SaveAs accepts arbitrary paths, including the reserved undo path itself.
-  const bool had_previous = destination != undo && !files.SameFile(destination, undo) &&
-                            files.Exists(destination);
+  const bool had_previous = !undo.empty() && destination != undo &&
+                            !files.SameFile(destination, undo) && files.Exists(destination);
   const std::string previous = temporary + ".previous";
   if (had_previous && !files.StagePrevious(destination, previous))
   {

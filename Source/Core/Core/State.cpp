@@ -465,7 +465,11 @@ static void CompressAndDumpState(Core::System& system, const CompressAndDumpStat
   struct FileOperations
   {
     File::IOFile& file;
-    bool Close() { return file.Close(); }
+    bool Close()
+    {
+      const bool synced = file.Sync();
+      return file.Close() && synced;
+    }
     bool Exists(const std::string& path) { return File::Exists(path); }
     bool SameFile(const std::string& a, const std::string& b)
     {
@@ -492,10 +496,12 @@ static void CompressAndDumpState(Core::System& system, const CompressAndDumpStat
   } files{f};
 
   const std::string last_state_filename = File::GetUserPath(D_STATESAVES_IDX) + "lastState.sav";
-  const bool had_previous = filename != last_state_filename &&
+  const bool is_auto_state = filename.ends_with(".auto");
+  const bool had_previous = !is_auto_state && filename != last_state_filename &&
                             !files.SameFile(filename, last_state_filename) && File::Exists(filename);
-  const auto result = detail::CommitStateFile(files, temp_filename, filename, last_state_filename,
-                                             payload_written && f.IsGood());
+  const auto result = detail::CommitStateFile(
+      files, temp_filename, filename, is_auto_state ? std::string{} : last_state_filename,
+      payload_written && f.IsGood());
   if (result == detail::CommitStateFileResult::Failed)
   {
     Core::DisplayMessage("Failed to save state file", 2000);

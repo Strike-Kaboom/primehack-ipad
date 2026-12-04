@@ -8,6 +8,7 @@
 #include <map>
 #include <memory>
 #include <set>
+#include <span>
 #include <vector>
 
 #include "Common/CommonTypes.h"
@@ -104,11 +105,14 @@ public:
   // it has seen activity
   void MarkAssetActive(CustomAsset* asset);
 
+  void EvictAssets(std::span<const std::size_t> handles);
+
   void Update();
 
 private:
   void ProcessDirtyAssets();
   void ProcessLoadedAssets();
+  void ApplyLoadResults(const CustomAssetLoader::LoadResults& load_results);
   void RemoveAssetsUntilBelowMemoryLimit();
 
   // Maintains a priority-sorted list of assets.

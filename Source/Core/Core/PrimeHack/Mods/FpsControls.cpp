@@ -59,6 +59,7 @@ bool FpsControls::in_ridley_fight(Region active_region) {
 }
 
 void FpsControls::run_mod(Game game, Region region) {
+  in_control_this_frame = false;
   freelook_ran_this_frame = false;
   switch (game) {
     case Game::MENU:
@@ -102,7 +103,7 @@ void FpsControls::run_mod(Game game, Region region) {
   u32 player_state = 0;
   if (game != Game::MENU && game != Game::INVALID_GAME) {
     LOOKUP_DYN(player);
-    if (player != 0 && !input_disabled()) {
+    if (player != 0 && in_control_this_frame && !input_disabled()) {
       player_state |= kPlayerStateInControl;
       LOOKUP_DYN(ball_state);
       if (ball_state != 0 && read32(ball_state) != 0) {
@@ -208,10 +209,11 @@ void FpsControls::run_mod(Game game, Region region) {
             // 1..3 only (the same states as before): a stray word cannot latch the cue.
             in_hypermode = (hm >= 1 && hm <= 3);
           }
-          LOOKUP_DYN(health);
-          // Entering Hypermode spends 100 energy intentionally; do not fire a damage thump for it.
-          check_health(health, !prev_in_hypermode && in_hypermode);
         }
+        LOOKUP_DYN(health);
+        // Entering/maintaining Hypermode spends 100 energy and absorbs hits into Phazon; suppress
+        // normal health-drop damage thumps throughout Hypermode so PED activation never misfires.
+        check_health(health, in_hypermode || prev_in_hypermode);
       }
       prev_in_hypermode = in_hypermode;
       if (!saw_valid_health) {
@@ -307,7 +309,16 @@ void FpsControls::calculate_pitchyaw_delta() {
       else if (g == Game::PRIME_3 || g == Game::PRIME_3_STANDALONE)
         h_sens = Config::Get(Config::PRIMEHACK_IOS_MP3_H_SENS);
     }
-    const double threshold = 0.85 * static_cast<double>(std::clamp(h_sens, 1, 100));
+    double threshold = 0.85 * static_cast<double>(std::clamp(h_sens, 1, 100));
+    const u32 pstate = GetPublishedPlayerState();
+    if ((pstate & kPlayerStateInControl) != 0 && (pstate & kPlayerStateScanVisor) != 0 &&
+        (pstate & kPlayerStateMorphBall) == 0) {
+      const double scan_scale =
+          static_cast<double>(std::clamp(Config::Get(Config::PRIMEHACK_IOS_SCAN_VISOR_SENSITIVITY),
+                                         25, 100)) /
+          100.0;
+      threshold *= scan_scale;
+    }
     const int sign = hx > 0.0 ? 1 : (hx < 0.0 ? -1 : 0);
     if (sign != 0 && std::abs(hx) >= threshold) {
       if (sign == turn_accel_sign) {
@@ -464,6 +475,19 @@ void FpsControls::handle_beam_visor_switch(std::array<int, 4> const &beams,
       }
     }
     needs_beam_visor_sync = false;
+  } else if (has_beams && GetVariableManager()->get_uint(*active_guard, "switch_ready") != 0 &&
+             GetVariableManager()->get_uint(*active_guard, "beamchange_flag") == 0) {
+    // Keep scroll slot aligned when an item pickup auto-equips a new beam mid-session.
+    LOOKUP_DYN(current_beam);
+    if (current_beam != 0) {
+      const int live_beam_id = static_cast<int>(read32(current_beam));
+      for (int i = 0; i < 4; ++i) {
+        if (beams[i] == live_beam_id) {
+          set_current_beam_slot(i);
+          break;
+        }
+      }
+    }
   }
 
   if (has_beams && GetVariableManager()->get_uint(*active_guard, "switch_ready")) {
@@ -527,8 +551,11 @@ void FpsControls::run_mod_menu(Game game, Region region) {
 void FpsControls::run_mod_mp1(Region region) {
   LOOKUP_DYN(player);
   if (player == 0) {
+    needs_view_sync = true;
+    needs_beam_visor_sync = true;
     return;
   }
+  in_control_this_frame = true;
 
   handle_beam_visor_switch(prime_one_beams, prime_one_visors);
   CheckBeamVisorSetting(Game::PRIME_1);
@@ -624,8 +651,11 @@ void FpsControls::run_mod_mp1_gc(Region region) {
 
   LOOKUP_DYN(player);
   if (player == 0) {
+    needs_view_sync = true;
+    needs_beam_visor_sync = true;
     return;
   }
+  in_control_this_frame = true;
 
   LOOKUP(xf_offset);
   Transform cplayer_xf;
@@ -673,13 +703,18 @@ void FpsControls::run_mod_mp2(Region region) {
   // of multiplayer mode in the GCN version?)
   LOOKUP_DYN(player);
   if (player == 0) {
+    needs_view_sync = true;
+    needs_beam_visor_sync = true;
     return;
   }
 
   LOOKUP_DYN(load_state);
   if (read32(load_state) != 1) {
+    needs_view_sync = true;
+    needs_beam_visor_sync = true;
     return;
   }
+  in_control_this_frame = true;
 
   handle_beam_visor_switch(prime_two_beams, prime_two_visors);
 
@@ -774,17 +809,24 @@ void FpsControls::run_mod_mp2(Region region) {
 void FpsControls::run_mod_mp2_gc(Region region) {
   LOOKUP_DYN(world);
   if (world == 0) {
+    needs_view_sync = true;
+    needs_beam_visor_sync = true;
     return;
   }
   // World loading phase == 4 -> complete
   if (read32(world + 0x4) != 4) {
+    needs_view_sync = true;
+    needs_beam_visor_sync = true;
     return;
   }
 
   LOOKUP_DYN(player);
   if (player == 0) {
+    needs_view_sync = true;
+    needs_beam_visor_sync = true;
     return;
   }
+  in_control_this_frame = true;
 
   const bool show_crosshair = GetShowGCCrosshair();
   const u32 crosshair_color_rgba = show_crosshair ? GetGCCrosshairColor() : 0x4b7ea331;
@@ -965,8 +1007,11 @@ void FpsControls::run_mod_mp3(Game active_game, Region active_region) {
 
   LOOKUP_DYN(player);
   if (player == 0) {
+    needs_view_sync = true;
+    needs_beam_visor_sync = true;
     return;
   }
+  in_control_this_frame = true;
 
   handle_beam_visor_switch({}, prime_three_visors);
 

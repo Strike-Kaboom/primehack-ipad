@@ -108,6 +108,7 @@ public:
   u64 GetSize() const;
   bool Resize(u64 size);
   bool Flush();
+  bool Sync();
 
   // clear error state
   void ClearError()

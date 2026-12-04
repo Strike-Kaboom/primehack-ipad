@@ -100,10 +100,10 @@ void CustomAssetLoader::WorkerThreadRun(u32 thread_index)
     load_lock.unlock();
 
     // Unload previously loaded asset.
-    m_change_in_memory -= item->Unload();
+    const std::size_t bytes_unloaded = item->Unload();
 
     const std::size_t bytes_loaded = item->Load();
-    m_change_in_memory += s64(bytes_loaded);
+    const s64 mem_delta = static_cast<s64>(bytes_loaded) - static_cast<s64>(bytes_unloaded);
 
     load_lock.lock();
 
@@ -112,6 +112,7 @@ void CustomAssetLoader::WorkerThreadRun(u32 thread_index)
                    item->GetAssetId(), UICommon::FormatSize(bytes_loaded));
 
       std::lock_guard lk{m_assets_loaded_lock};
+      m_change_in_memory += mem_delta;
       m_asset_handles_loaded.emplace_back(item->GetHandle(), bytes_loaded > 0);
 
       // Make sure no other threads try to re-process this item.
@@ -156,6 +157,23 @@ void CustomAssetLoader::Reset(bool restart_worker_threads)
   {
     StartWorkerThreads(static_cast<u32>(worker_thread_count));
   }
+}
+
+auto CustomAssetLoader::QuiesceAndReset() -> LoadResults
+{
+  const std::size_t worker_thread_count = m_worker_threads.size();
+  StopWorkerThreads();
+
+  LoadResults drained{std::move(m_asset_handles_loaded), m_change_in_memory.exchange(0)};
+  m_assets_to_load.clear();
+  m_asset_handles_loaded.clear();
+  m_allowed_memory = 0;
+
+  if (worker_thread_count > 0)
+  {
+    StartWorkerThreads(static_cast<u32>(worker_thread_count));
+  }
+  return drained;
 }
 
 }  // namespace VideoCommon

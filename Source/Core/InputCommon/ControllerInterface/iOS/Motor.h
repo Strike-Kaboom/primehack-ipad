@@ -18,12 +18,13 @@ namespace ciface::iOS
 // PrimeHack for iPad: cancels any minimum-pulse hold so pause/stop/quit cuts rumble immediately.
 // Exposed without Objective-C types so pure C++ callers (e.g. Core.cpp) can include this header.
 void FlushRumbleImmediate();
+void PlayControllerTransientCue(const void* controller_key, float intensity, float sharpness);
 
 #ifdef __OBJC__
 class Motor : public Core::Device::Output
 {
 public:
-  Motor(CHHapticEngine* engine, const std::string name);
+  Motor(CHHapticEngine* engine, const std::string name, const void* controller_key = nullptr);
   Motor(const Motor&) = delete;
   ~Motor();
 
@@ -33,9 +34,12 @@ public:
   void SetState(ControlState state) override;
 
 private:
+  friend void PlayControllerTransientCue(const void* controller_key, float intensity,
+                                         float sharpness);
   struct State;
   const std::shared_ptr<State> m_state;
   const std::string m_name;
+  const void* const m_controller_key;
 };
 #endif
 }  // namespace ciface::iOS

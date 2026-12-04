@@ -30,8 +30,8 @@ private:
   void run_mod_common(u32 tbl_address);
   void recompute_tbl_off();
 
-  u32 guest_table_addr;
-  u32 current_tbl_off;
+  u32 guest_table_addr = 0;
+  u32 current_tbl_off = 0;
   std::map<std::string, std::pair<u32, std::string>> replace_tbl;
 };
 

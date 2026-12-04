@@ -49,10 +49,16 @@ FifoManager::~FifoManager() = default;
 
 void FifoManager::RefreshConfig()
 {
-  m_config_sync_gpu = Config::Get(Config::MAIN_SYNC_GPU);
-  m_config_sync_gpu_max_distance = Config::Get(Config::MAIN_SYNC_GPU_MAX_DISTANCE);
-  m_config_sync_gpu_min_distance = Config::Get(Config::MAIN_SYNC_GPU_MIN_DISTANCE);
-  m_config_sync_gpu_overclock = Config::Get(Config::MAIN_SYNC_GPU_OVERCLOCK);
+  const bool sync_gpu = Config::Get(Config::MAIN_SYNC_GPU);
+  m_config_sync_gpu.store(sync_gpu, std::memory_order_relaxed);
+  m_config_sync_gpu_max_distance.store(Config::Get(Config::MAIN_SYNC_GPU_MAX_DISTANCE),
+                                       std::memory_order_relaxed);
+  m_config_sync_gpu_min_distance.store(Config::Get(Config::MAIN_SYNC_GPU_MIN_DISTANCE),
+                                       std::memory_order_relaxed);
+  m_config_sync_gpu_overclock.store(Config::Get(Config::MAIN_SYNC_GPU_OVERCLOCK),
+                                    std::memory_order_relaxed);
+  if (!sync_gpu)
+    m_sync_wakeup_event.Set();
 }
 
 void FifoManager::DoState(PointerWrap& p)
@@ -135,9 +141,10 @@ void FifoManager::ExitGpuLoop()
   fifo.bFF_GPReadEnable.store(0, std::memory_order_relaxed);
   FlushGpu();
 
-  // Terminate GPU thread loop
+  // Terminate GPU thread loop and wake any CPU thread blocked in WaitForGpuThread (SyncGPU).
   m_emu_running_state.Set();
   m_gpu_mainloop.Stop(Common::BlockingLoop::StopMode::NonBlock);
+  m_sync_wakeup_event.Set();
 }
 
 void FifoManager::EmulatorState(bool running)

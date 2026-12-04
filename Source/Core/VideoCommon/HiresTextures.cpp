@@ -81,9 +81,15 @@ void HiresTexture::Update()
 {
   if (!g_ActiveConfig.bHiresTextures)
   {
-    Clear();
+    s_hires_texture_cache.clear();
+    s_hires_texture_id_to_arbmipmap.clear();
+    s_indexed_texture_count.store(0, std::memory_order_relaxed);
+    Core::System::GetInstance().GetCustomResourceManager().EvictAllTextureData();
     return;
   }
+
+  s_hires_texture_cache.clear();
+  s_hires_texture_id_to_arbmipmap.clear();
 
   const std::set<std::string> texture_directories = GetTextureDirectoriesForFirstMatchingGameId(
       File::GetUserPath(D_HIRESTEXTURES_IDX), SConfig::GetInstance().GetGameIDsForTextures());

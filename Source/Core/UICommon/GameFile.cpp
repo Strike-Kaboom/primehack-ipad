@@ -5,6 +5,7 @@
 
 #include <algorithm>
 #include <array>
+#include <chrono>
 #include <cstdio>
 #include <cstring>
 #include <map>
@@ -237,7 +238,7 @@ void GameFile::DownloadDefaultCover()
   const std::string region_code =
       SConfig::GetInstance().GetGameTDBImageRegionCode(DiscIO::IsWii(GetPlatform()), m_region);
 
-  Common::HttpRequest request;
+  Common::HttpRequest request{std::chrono::milliseconds{3000}};
 #ifdef IPHONEOS
   static constexpr char cover_url[] = "https://art.gametdb.com/wii/cover/{}/{}.png";
 #else
@@ -245,8 +246,14 @@ void GameFile::DownloadDefaultCover()
 #endif
   const auto response = request.Get(fmt::format(cover_url, region_code, m_gametdb_id));
 
-  if (!response)
+  // Verify the 8-byte PNG signature so airline captive-portal HTML pages (HTTP 200) are never
+  // written into Cache/GameCovers.
+  static constexpr std::array<u8, 8> kPngMagic{0x89, 'P', 'N', 'G', '\r', '\n', 0x1a, '\n'};
+  if (!response || response->size() < kPngMagic.size() ||
+      std::memcmp(response->data(), kPngMagic.data(), kPngMagic.size()) != 0)
+  {
     return;
+  }
 
   File::WriteStringToFile(png_path, std::string(response->begin(), response->end()));
 }
@@ -257,13 +264,22 @@ bool GameFile::DefaultCoverChanged()
     return false;
 
   const auto cover_path = File::GetUserPath(D_COVERCACHE_IDX) + DIR_SEP;
+  const auto png_path = cover_path + m_gametdb_id + ".png";
 
   std::string contents;
 
-  File::ReadFileToString(cover_path + m_gametdb_id + ".png", contents);
+  File::ReadFileToString(png_path, contents);
 
   if (contents.empty())
     return false;
+
+  static constexpr std::array<u8, 8> kPngMagic{0x89, 'P', 'N', 'G', '\r', '\n', 0x1a, '\n'};
+  if (contents.size() < kPngMagic.size() ||
+      std::memcmp(contents.data(), kPngMagic.data(), kPngMagic.size()) != 0)
+  {
+    File::Delete(png_path);
+    return false;
+  }
 
   m_pending.default_cover.buffer = {contents.begin(), contents.end()};
 

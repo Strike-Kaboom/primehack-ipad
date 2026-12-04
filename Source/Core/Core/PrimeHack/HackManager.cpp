@@ -37,6 +37,7 @@ std::atomic<Game> sActiveGame{Game::INVALID_GAME};
 Game sLastGame = Game::INVALID_GAME;
 std::atomic<Region> sActiveRegion{Region::INVALID_REGION};
 Region sLastRegion = Region::INVALID_REGION;
+std::atomic<bool> sSystemResetPending{false};
 std::vector<GameChangeCallback> sGameChangeCbList;
 
 bool sHardcoreEnabled = false;
@@ -426,10 +427,31 @@ void UpdateTrilogyGpuSync(prime::Game game) {
 
 } // namespace
 
+void NotifySystemReset() {
+  // PowerPC::Reset() clears vmcall_table to vmcall_noop and reloads guest RAM. Flag a reset so the
+  // next RunActiveMods() on the CPU thread tears down stale mod/dynalib state and re-runs init_mod.
+  sSystemResetPending.store(true, std::memory_order_release);
+}
+
 void RunActiveMods(const Core::CPUThreadGuard& cpu_guard) {
-  // When launching a new title, the EH being 0 is a good sign
-  // that the game isn't done loading yet
+  const bool reset_pending = sSystemResetPending.exchange(false, std::memory_order_acq_rel);
+  // When launching or rebooting a title, the EH being 0 is a good sign the game isn't done loading
   u32 exception_hook = PowerPC::MMU::HostRead<u32>(cpu_guard, 0x80000048);
+  if (reset_pending || (exception_hook == 0 && sLastGame != Game::INVALID_GAME)) {
+    foreach_mod([&cpu_guard](PrimeMod& mod) {
+      mod.set_temporary_cpu_guard(&cpu_guard);
+      mod.reset_mod();
+      mod.set_temporary_cpu_guard(nullptr);
+    });
+    GetVariableManager()->reset_variables();
+    sDynalibChanges.clear();
+    sDynalibOriginal.clear();
+    sModuleList.clear();
+    sChangesStashed = false;
+    sPublishedPlayerState.store(0, std::memory_order_relaxed);
+    sLastGame = Game::INVALID_GAME;
+    sLastRegion = Region::INVALID_REGION;
+  }
   if (exception_hook == 0) {
     return;
   }
@@ -595,6 +617,7 @@ void Shutdown(bool reset_run_latch) {
   sPublishedPlayerState.store(0, std::memory_order_relaxed);
   sActiveRegion.store(Region::INVALID_REGION, std::memory_order_relaxed);
   sLastRegion = Region::INVALID_REGION;
+  sSystemResetPending.store(false, std::memory_order_relaxed);
   for (auto& cb : sGameChangeCbList) {
     cb(Game::INVALID_GAME, Region::INVALID_REGION);
   }

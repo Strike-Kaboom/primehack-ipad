@@ -108,6 +108,7 @@ private:
   float prev_health = -1.f;
   bool has_prev_health = false;
   bool prev_in_hypermode = false;
+  bool in_control_this_frame = false;
   bool freelook_ran_this_frame = false;
   bool prev_quick_turn_held = false;
   int quick_turn_frames = 0;

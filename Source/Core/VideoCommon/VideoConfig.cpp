@@ -4,6 +4,7 @@
 #include "VideoCommon/VideoConfig.h"
 
 #include <algorithm>
+#include <atomic>
 #include <optional>
 
 #include "Common/CPUDetect.h"
@@ -413,4 +414,16 @@ void CheckForConfigChanges()
   GetVideoEvents().config_changed_event.Trigger(changed_bits);
 
   // TODO: Move everything else to the ConfigChanged event
+}
+
+static std::atomic<bool> s_video_app_in_background{false};
+
+void SetVideoAppInBackground(bool in_background)
+{
+  s_video_app_in_background.store(in_background, std::memory_order_release);
+}
+
+bool IsVideoAppInBackground()
+{
+  return s_video_app_in_background.load(std::memory_order_acquire);
 }

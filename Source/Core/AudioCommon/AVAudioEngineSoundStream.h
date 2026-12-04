@@ -137,6 +137,9 @@ private:
   std::atomic<bool> m_should_run{false};
   // Guarded by m_guard->mutex. True between AVAudioSessionInterruptionTypeBegan and Ended.
   bool m_interrupted = false;
+  // Guarded by m_guard->mutex. Set if AVAudioEngineConfigurationChangeNotification arrives while
+  // paused or interrupted so SetRunning(true) flushes stale player buffers before resuming.
+  bool m_reconfigure_on_resume = false;
   // Bumped whenever players are torn down or reset by a configuration change so audioThreadMain
   // discards stale in-flight completion counters instead of deadlocking at kTargetGroups.
   std::atomic<uint64_t> m_graph_generation{0};

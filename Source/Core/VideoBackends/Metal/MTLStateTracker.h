@@ -192,6 +192,7 @@ private:
 
   struct Backref;
   struct PerfQueryTracker;
+  struct ScopedPerfQueryCompletion;
 
   std::shared_ptr<Backref> m_backref;
   std::vector<std::shared_ptr<PerfQueryTracker>> m_perf_query_tracker_cache;

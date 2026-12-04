@@ -354,6 +354,7 @@ bool AVAudioEngineSound::startEngineLocked()
 
 void AVAudioEngineSound::teardownGraphLocked()
 {
+  m_reconfigure_on_resume = false;
   m_graph_generation.fetch_add(1, std::memory_order_release);
   @autoreleasepool
   {
@@ -559,6 +560,10 @@ void AVAudioEngineSound::registerObservers()
                   if (!self_ptr->startEngineLocked())
                     self_ptr->rebuildLocked();
                 }
+                else
+                {
+                  self_ptr->m_reconfigure_on_resume = true;
+                }
               }];
 
   m_interrupt_token = [center
@@ -679,8 +684,26 @@ bool AVAudioEngineSound::SetRunning(bool running)
       {
         if (m_engine)
         {
-          if (!startEngineLocked())
+          if (m_reconfigure_on_resume)
+          {
+            m_reconfigure_on_resume = false;
+            if (modeChangedLocked())
+            {
+              rebuildLocked();
+            }
+            else
+            {
+              for (AVAudioPlayerNode* node in m_players)
+                [node stop];
+              m_graph_generation.fetch_add(1, std::memory_order_release);
+              if (!startEngineLocked())
+                rebuildLocked();
+            }
+          }
+          else if (!startEngineLocked())
+          {
             rebuildLocked();
+          }
         }
         else
         {

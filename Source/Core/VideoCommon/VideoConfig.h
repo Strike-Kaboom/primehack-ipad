@@ -419,6 +419,12 @@ struct VideoConfig final
 extern VideoConfig g_Config;
 extern VideoConfig g_ActiveConfig;
 
+// PrimeHack for iPad: set once UIKit transitions to .background (after GPU quiesce) and cleared on
+// .willEnterForeground / .didBecomeActive so no straggler thread can ever call [MTLCommandBuffer commit]
+// while backgrounded (preventing iOS gpusReturnNotPermittedKillClient SIGKILL).
+void SetVideoAppInBackground(bool in_background);
+bool IsVideoAppInBackground();
+
 // Called every frame.
 void UpdateActiveConfig();
 void CheckForConfigChanges();

@@ -113,6 +113,12 @@ ResultCode HostFileSystem::Close(Fd fd)
   if (!handle)
     return ResultCode::Invalid;
 
+  if (handle->host_file && handle->host_file.use_count() == 1 &&
+      (u8(handle->mode) & u8(Mode::Write)) != 0 && handle->host_file->IsOpen())
+  {
+    handle->host_file->Sync();
+  }
+
   // Let go of our pointer to the file, it will automatically close if we are the last handle
   // accessing it.
   *handle = Handle{};
@@ -159,6 +165,9 @@ Result<u32> HostFileSystem::WriteBytesToFile(Fd fd, const u8* ptr, u32 count)
   handle->host_file->Seek(handle->file_offset, File::SeekOrigin::Begin);
   if (!handle->host_file->WriteBytes(ptr, count))
     return std::unexpected{ResultCode::AccessDenied};
+  // Flush userspace stdio buffers immediately so background Jetsam suspension never loses unwritten
+  // Wii NAND bytes while a file handle is still open.
+  handle->host_file->Flush();
 
   handle->file_offset += count;
   return count;

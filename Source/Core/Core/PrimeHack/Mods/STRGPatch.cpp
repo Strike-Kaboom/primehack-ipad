@@ -62,7 +62,7 @@ void STRGPatch::patch_strg_entry_vmc_common(PowerPC::PowerPCState& ppc_state, Po
     if (found_key == key) {
       u32 strg_val_index = mmu.Read<u32>(bsearch_result + 4);
       u32 strg_val_table = mmu.Read<u32>(strg_header + 0x1c);
-      if (mem_check_any(strg_val_table)) {
+      if (guest_table_addr != 0 && mem_check_any(strg_val_table)) {
         mmu.Write<u32>(replacement->second.first + guest_table_addr, strg_val_table + 4 * strg_val_index);
       }
     }
@@ -179,11 +179,15 @@ void STRGPatch::recompute_tbl_off() {
 }
 
 void STRGPatch::clear_table() {
+  guest_table_addr = 0;
   current_tbl_off = 0;
   replace_tbl.clear();
 }
 
 void STRGPatch::run_mod_common(u32 tbl_address) {
+  if (tbl_address == 0) {
+    return;
+  }
   for (auto const& [_, repl_pair] : replace_tbl) {
     for (u32 i = 0; i < static_cast<u32>(repl_pair.second.length()); i++) {
       write8(repl_pair.second[i], tbl_address + repl_pair.first + i);

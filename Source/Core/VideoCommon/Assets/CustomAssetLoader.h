@@ -49,6 +49,7 @@ public:
   void ScheduleAssetsToLoad(std::list<CustomAsset*> assets_to_load, u64 allowed_memory);
 
   void Reset(bool restart_worker_threads = true);
+  LoadResults QuiesceAndReset();
 
 private:
   bool StartWorkerThreads(u32 num_worker_threads);

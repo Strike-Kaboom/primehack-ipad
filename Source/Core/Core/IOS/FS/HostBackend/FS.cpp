@@ -219,10 +219,12 @@ void HostFileSystem::SaveFst()
   const std::string dest_path = GetFstFilePath();
   const std::string temp_path = File::GetTempFilenameForAtomicWrite(dest_path);
   {
-    // This temporary file must be closed before it can be renamed.
+    // This temporary file must be synced and closed before it can be renamed.
     File::IOFile file{temp_path, "wb"};
-    if (!file.WriteArray(to_write.data(), to_write.size()))
+    if (!file.WriteArray(to_write.data(), to_write.size()) || !file.Sync() || !file.Close())
     {
+      file.Close();
+      File::Delete(temp_path, File::IfAbsentBehavior::NoConsoleWarning);
       PanicAlertFmt("IOS_FS: Failed to write new FST");
       return;
     }

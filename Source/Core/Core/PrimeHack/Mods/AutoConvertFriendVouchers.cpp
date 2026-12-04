@@ -34,14 +34,22 @@ void patch_script_achieve_string(PowerPC::PowerPCState& ppc_state, PowerPC::MMU&
   ppc_state.gpr[5] = 0;
 
   // r4 points to the STRG header having its contents read out. r29 points to the CScriptAchievement
+  if (!mem_check_any(ppc_state.gpr[29]) || !mem_check_any(ppc_state.gpr[4]))
+    return;
   const u32 token_ptr = mmu.Read<u32>(ppc_state.gpr[29] + 0x3c);
+  if (!mem_check_any(token_ptr))
+    return;
   const u64 resource_hash = mmu.Read<u64>(token_ptr + 0x10);
 
   for (auto const& patch : kPatchTable) {
     if (patch.hash == resource_hash) {
       const u32 strg_hdr = ppc_state.gpr[4];
       const u32 string_tbl = mmu.Read<u32>(strg_hdr + 0x1c);
+      if (!mem_check_any(string_tbl))
+        break;
       const u32 string_base = mmu.Read<u32>(string_tbl);
+      if (!mem_check_any(string_base))
+        break;
 
       // If I'm not an idiot then all of these strings should be the same length or shorter than the
       // originals

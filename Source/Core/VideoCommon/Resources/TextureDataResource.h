@@ -17,6 +17,8 @@ public:
 
   std::shared_ptr<CustomTextureData> GetData() const;
   CustomAsset::TimeType GetLoadTime() const;
+  std::size_t GetAssetHandle() const { return m_texture_asset ? m_texture_asset->GetHandle() : 0; }
+  bool HasAsset() const { return m_texture_asset != nullptr; }
 
   void MarkAsActive() override;
   void MarkAsPending() override;

@@ -222,10 +222,14 @@ void SetSoundStreamRunning(Core::System& system, bool running)
 
   if (system.IsSoundStreamRunning() == running)
     return;
-  system.SetSoundStreamRunning(running);
 
   if (sound_stream->SetRunning(running))
+  {
+    system.SetSoundStreamRunning(running);
     return;
+  }
+  if (!running)
+    system.SetSoundStreamRunning(false);
   if (running)
     ERROR_LOG_FMT(AUDIO, "Error starting stream.");
   else

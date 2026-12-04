@@ -3,6 +3,8 @@
 
 #include "VideoCommon/Resources/CustomResourceManager.h"
 
+#include <vector>
+
 #include "VideoCommon/AbstractGfx.h"
 #include "VideoCommon/PipelineUtils.h"
 #include "VideoCommon/Resources/InvalidTextures.h"
@@ -101,6 +103,18 @@ TextureDataResource* CustomResourceManager::GetTextureDataFromAsset(
   }
   resource->Process();
   return resource.get();
+}
+
+void CustomResourceManager::EvictAllTextureData()
+{
+  std::vector<std::size_t> handles;
+  handles.reserve(m_texture_data_resources.size());
+  for (const auto& [id, res] : m_texture_data_resources)
+  {
+    if (res && res->HasAsset())
+      handles.push_back(res->GetAssetHandle());
+  }
+  m_asset_cache.EvictAssets(handles);
 }
 
 MaterialResource* CustomResourceManager::GetDrawMaterialFromAsset(

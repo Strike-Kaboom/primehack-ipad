@@ -56,6 +56,7 @@ public:
                                 std::shared_ptr<VideoCommon::CustomAssetLibrary> library);
 
   CustomAssetCache::Stats GetAssetCacheStats() const { return m_asset_cache.GetStats(); }
+  void EvictAllTextureData();
 
 private:
   Resource::ResourceContext

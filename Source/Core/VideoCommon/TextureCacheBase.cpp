@@ -269,6 +269,16 @@ bool TextureCacheBase::DidLinkedAssetsChange(const TCacheEntry& entry) const
   if (!entry.hires_texture)
     return false;
 
+#ifdef IPHONEOS
+  // PrimeHack for iPad: iOS has no live filesystem hot-reload watcher for custom texture packs.
+  // Once a custom texture has been uploaded to its MTLTexture (`entry.last_load_time != {}`),
+  // never poll `LoadTexture()` again on that cache entry — otherwise an asset whose CPU buffer was
+  // evicted by CustomAssetCache gets re-read from flash, re-decoded, and re-uploaded over its
+  // already-resident GPU texture in an endless thrash loop.
+  if (entry.last_load_time != VideoCommon::CustomAsset::TimeType{})
+    return false;
+#endif
+
   // PrimeHack for iPad: the asset cache only loads, reloads and evicts in CustomAssetCache::Update,
   // once per frame, so asking once per frame per entry is enough. Asking on every bind (this runs
   // for each texture a draw uses, thousands of times a frame) cost a string-keyed std::map lookup

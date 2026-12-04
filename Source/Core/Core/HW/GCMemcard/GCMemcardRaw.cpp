@@ -98,22 +98,15 @@ bool MemoryCard::WriteToDisk()
 {
   std::lock_guard write_lock(m_write_mutex);
 
-  // Opening the file is purposefully done each iteration to ensure the
-  // file doesn't disappear out from under us after the first check.
-  File::IOFile file(m_filename, "r+b");
-
-  if (!file)
+  std::string dir;
+  SplitPath(m_filename, &dir, nullptr, nullptr);
+  if (!dir.empty() && !File::IsDirectory(dir))
   {
-    std::string dir;
-    SplitPath(m_filename, &dir, nullptr, nullptr);
-    if (!File::IsDirectory(dir))
-    {
-      File::CreateFullPath(dir);
-    }
-    file.Open(m_filename, "wb");
+    File::CreateFullPath(dir);
   }
 
-  // Note - file may have changed above, after ctor
+  const std::string temp_filename = File::GetTempFilenameForAtomicWrite(m_filename);
+  File::IOFile file(temp_filename, "wb");
   if (!file)
   {
     PanicAlertFmtT(
@@ -129,8 +122,14 @@ bool MemoryCard::WriteToDisk()
     std::unique_lock l(m_flush_mutex);
     memcpy(&m_flush_buffer[0], &m_memcard_data[0], m_memory_card_size);
   }
-  file.WriteBytes(&m_flush_buffer[0], m_memory_card_size);
-  file.Flush();
+  const bool wrote = file.WriteBytes(&m_flush_buffer[0], m_memory_card_size);
+  const bool synced = wrote && file.Sync();
+  const bool closed = file.Close();
+  if (!wrote || !synced || !closed || !File::Rename(temp_filename, m_filename))
+  {
+    File::Delete(temp_filename, File::IfAbsentBehavior::NoConsoleWarning);
+    return false;
+  }
   return true;
 }
 

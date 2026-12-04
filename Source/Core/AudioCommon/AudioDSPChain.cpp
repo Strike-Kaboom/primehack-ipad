@@ -35,6 +35,10 @@ inline float Biquad(float x, const float b0, const float b1, const float b2, con
   const float y = b0 * x + s1;
   s1 = b1 * x + s2 - a1 * y;
   s2 = b2 * x - a2 * y;
+  if (std::fabs(s1) < 1e-20f)
+    s1 = 0.0f;
+  if (std::fabs(s2) < 1e-20f)
+    s2 = 0.0f;
   return y;
 }
 }  // namespace
@@ -284,7 +288,10 @@ void AudioDSPChain::Process(float* interleaved, std::size_t frames)
       for (u32 c = 0; c < channels; ++c)
       {
         const float delayed = line[c];
-        line[c] = frame[c] + delayed * p.delay_feedback;
+        float next_line = frame[c] + delayed * p.delay_feedback;
+        if (std::fabs(next_line) < 1e-20f)
+          next_line = 0.0f;
+        line[c] = next_line;
         frame[c] = frame[c] * (1.0f - kDelayWet) + delayed * kDelayWet;
       }
       m_delay_index = (m_delay_index + 1) % delay_frames;
@@ -292,8 +299,9 @@ void AudioDSPChain::Process(float* interleaved, std::size_t frames)
 
     if (p.cabin_drc_enabled)
     {
-      // Linked peak envelope across all channels: -22 dB threshold, 2.5:1 ratio, +4.5 dB makeup,
-      // and a smooth soft-clip ceiling above 0.90 so sudden explosions never hard-clip.
+      // Linked peak envelope across main channels (skipping LFE c==3 on 5.1 so low-end rumble
+      // neither pumps dialogue nor receives +4.5 dB makeup): -22 dB threshold, 2.5:1 ratio,
+      // +4.5 dB makeup, and a smooth soft-clip ceiling above 0.90.
       constexpr float kThreshold = 0.0794328f;  // 10^(-22/20)
       constexpr float kSlope = 0.6f;            // 1 - 1/2.5
       constexpr float kMakeup = 1.678804f;      // 10^(+4.5/20)
@@ -302,15 +310,22 @@ void AudioDSPChain::Process(float* interleaved, std::size_t frames)
 
       float peak = 0.0f;
       for (u32 c = 0; c < channels; ++c)
+      {
+        if (channels == 6 && c == 3)
+          continue;
         peak = std::max(peak, std::fabs(frame[c]));
+      }
       const float coeff = (peak > m_drc_env) ? s.drc_attack : s.drc_release;
       m_drc_env += coeff * (peak - m_drc_env);
+      if (m_drc_env < 1e-20f)
+        m_drc_env = 0.0f;
       const float comp_gain =
           (m_drc_env > kThreshold) ? std::pow(kThreshold / m_drc_env, kSlope) : 1.0f;
       const float total_gain = comp_gain * kMakeup;
       for (u32 c = 0; c < channels; ++c)
       {
-        float y = frame[c] * total_gain;
+        const float ch_gain = (channels == 6 && c == 3) ? comp_gain : total_gain;
+        float y = frame[c] * ch_gain;
         const float ay = std::fabs(y);
         if (ay > kCeilingKnee)
         {

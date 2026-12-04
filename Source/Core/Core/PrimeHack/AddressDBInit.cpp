@@ -364,6 +364,7 @@ void init_db(AddressDB& addr_db) {
 
   addr_db.register_dynamic_address(Game::PRIME_3_STANDALONE, "cursor", "cursor_base", {rp0, mrp1(0xc54), rp0});
 
+  addr_db.register_dynamic_address(Game::PRIME_3_STANDALONE, "health", "powerups_array", {mrp1(0x0c)});
   addr_db.register_dynamic_address(Game::PRIME_3_STANDALONE, "active_visor", "powerups_array", {mrp1(0x34)});
   addr_db.register_dynamic_address(Game::PRIME_3_STANDALONE, "world_id", "world_id_base", {rp0, mrp1(0x8)});
 }

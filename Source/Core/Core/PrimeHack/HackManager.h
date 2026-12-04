@@ -96,6 +96,7 @@ void PublishPlayerState(u32 state);
 u32 GetPublishedDamageCounter();
 void RecordPlayerDamage();
 bool IsPrimeHackEnabledForRun();
+void NotifySystemReset();
 void Shutdown(bool reset_run_latch = true);
 
 using GameChangeCallback = std::function<void(Game, Region)>;

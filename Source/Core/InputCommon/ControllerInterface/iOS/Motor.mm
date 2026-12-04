@@ -12,6 +12,7 @@
 #include <cmath>
 #include <mutex>
 #include <optional>
+#include <unordered_map>
 #include <utility>
 
 #include "Common/Logging/Log.h"
@@ -277,6 +278,8 @@ struct Motor::State
   void InvalidatePlayerOnQueue()
   {
     haptic_player = nil;
+    transient_players[0] = nil;
+    transient_players[1] = nil;
     applied_controller_on.reset();
     applied_strength = -1.0f;
     last_sent_strength = 1.0f;
@@ -306,6 +309,8 @@ struct Motor::State
   // Owned exclusively by HapticsQueue() (no mutex needed when accessed on that serial queue).
   CHHapticEngine* const haptic_engine;
   id<CHHapticAdvancedPatternPlayer> haptic_player = nil;
+  id<CHHapticPatternPlayer> transient_players[2] = {nil, nil};
+  size_t transient_cursor = 0;
   bool recreate_player = false;
   std::optional<bool> applied_controller_on;
   bool applied_device_on = false;
@@ -322,9 +327,97 @@ struct Motor::State
   Clock::time_point next_start_attempt = Clock::time_point::min();
 };
 
-Motor::Motor(CHHapticEngine* engine, const std::string name)
-    : m_state(std::make_shared<State>(engine)), m_name(std::move(name))
+namespace
 {
+std::mutex s_controller_motors_lock;
+std::unordered_map<const void*, std::weak_ptr<Motor::State>> s_controller_motors;
+}  // namespace
+
+void PlayControllerTransientCue(const void* controller_key, float intensity, float sharpness)
+{
+  if (!controller_key || RumbleDestination() == 0)
+    return;
+
+  std::weak_ptr<Motor::State> weak_state;
+  {
+    std::lock_guard<std::mutex> guard(s_controller_motors_lock);
+    const auto it = s_controller_motors.find(controller_key);
+    if (it == s_controller_motors.end())
+      return;
+    weak_state = it->second;
+  }
+
+  const float clamped_intensity = std::clamp(intensity, 0.0f, 1.0f);
+  const float clamped_sharpness = std::clamp(sharpness, 0.0f, 1.0f);
+  if (clamped_intensity <= 0.0f)
+    return;
+
+  dispatch_async(HapticsQueue(), ^{
+    @autoreleasepool
+    {
+      const auto state = weak_state.lock();
+      if (!state)
+        return;
+      {
+        std::lock_guard<std::mutex> guard(state->lock);
+        if (state->destroyed)
+          return;
+      }
+      state->ConsumeEngineLostOnQueue();
+      if (!state->StartEngineOnQueue())
+        return;
+      if (state->engine_lost.load(std::memory_order_acquire))
+      {
+        state->ConsumeEngineLostOnQueue();
+        return;
+      }
+
+      CHHapticEventParameter* intensity_param = [[CHHapticEventParameter alloc]
+          initWithParameterID:CHHapticEventParameterIDHapticIntensity
+                        value:clamped_intensity];
+      CHHapticEventParameter* sharpness_param = [[CHHapticEventParameter alloc]
+          initWithParameterID:CHHapticEventParameterIDHapticSharpness
+                        value:clamped_sharpness];
+      CHHapticEvent* event =
+          [[CHHapticEvent alloc] initWithEventType:CHHapticEventTypeHapticTransient
+                                        parameters:@[ intensity_param, sharpness_param ]
+                                      relativeTime:0.0f];
+      NSError* error = nil;
+      CHHapticPattern* pattern = [[CHHapticPattern alloc] initWithEvents:@[ event ]
+                                                              parameters:@[]
+                                                                   error:&error];
+      if (!pattern)
+        return;
+      id<CHHapticPatternPlayer> player = [state->haptic_engine createPlayerWithPattern:pattern
+                                                                                 error:&error];
+      if (!player)
+      {
+        state->recreate_player = true;
+        return;
+      }
+      if (![player startAtTime:CHHapticTimeImmediate error:&error])
+      {
+        state->recreate_player = true;
+        return;
+      }
+      // Retain in a 2-slot ring on HapticsQueue so ARC never deallocates an in-flight transient
+      // player at block exit.
+      state->transient_players[state->transient_cursor & 1] = player;
+      ++state->transient_cursor;
+    }
+  });
+}
+
+Motor::Motor(CHHapticEngine* engine, const std::string name, const void* controller_key)
+    : m_state(std::make_shared<State>(engine)),
+      m_name(std::move(name)),
+      m_controller_key(controller_key)
+{
+  if (m_controller_key)
+  {
+    std::lock_guard<std::mutex> guard(s_controller_motors_lock);
+    s_controller_motors[m_controller_key] = m_state;
+  }
   // PrimeHack for iPad: an in-flight callback can outlive the Motor during disconnect.
   const std::weak_ptr<State> weak_state = m_state;
   engine.resetHandler = ^{
@@ -369,6 +462,16 @@ Motor::Motor(CHHapticEngine* engine, const std::string name)
 
 Motor::~Motor()
 {
+  if (m_controller_key)
+  {
+    std::lock_guard<std::mutex> guard(s_controller_motors_lock);
+    const auto it = s_controller_motors.find(m_controller_key);
+    if (it != s_controller_motors.end() && !it->second.owner_before(m_state) &&
+        !m_state.owner_before(it->second))
+    {
+      s_controller_motors.erase(it);
+    }
+  }
   {
     std::lock_guard<std::mutex> guard(m_state->lock);
     m_state->destroyed = true;

@@ -289,7 +289,7 @@ MFiController::MFiController(GCController* controller)
       engine = [haptics createEngineWithLocality:GCHapticsLocalityDefault];
 
     if (engine != nil)
-      AddOutput(new Motor(engine, "Rumble"));
+      AddOutput(new Motor(engine, "Rumble", (__bridge const void*)controller));
   }
 }
 

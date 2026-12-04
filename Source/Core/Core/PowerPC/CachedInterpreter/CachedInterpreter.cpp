@@ -5613,10 +5613,17 @@ namespace
 // pointer for the physical base with a panic-free region pre-check before GetPointerForRange (which
 // PanicAlerts on a bad/oversized address). Returns nullptr on ANY failure (MMIO, unmapped, page-cross
 // out of RAM, non-contiguous) => caller bails to the per-store records. total must be >= 1.
-static u8* ResolveContiguousRamRange(PowerPC::MMU& mmu, Memory::MemoryManager& memory, u32 base,
-                                     u32 total)
+static u8* ResolveContiguousRamRange(const PowerPC::PowerPCState& ppc_state, PowerPC::MMU& mmu,
+                                     Memory::MemoryManager& memory, u32 base, u32 total)
 {
+  if (!ppc_state.msr.DR)
+    return nullptr;
+
   constexpr u32 kPageSize = 0x1000;  // 4 KiB; conservative page granularity for the contiguity walk.
+
+  // Exclude write-inhibited (uncached / hardware-mapped) or non-writable pages via logical page table.
+  if (CI_PagePtr(ppc_state, base) == nullptr || CI_IsWriteInhibitedPage(ppc_state, base))
+    return nullptr;
 
   // Translate the first byte. nullopt => not mapped for data access (or faults) => bail.
   const std::optional<u32> first_phys_opt = mmu.GetTranslatedAddress(base);
@@ -5632,6 +5639,9 @@ static u8* ResolveContiguousRamRange(PowerPC::MMU& mmu, Memory::MemoryManager& m
   for (u32 page_base = (base & ~(kPageSize - 1)) + kPageSize; page_base != 0 && page_base <= last;
        page_base += kPageSize)
   {
+    if (CI_PagePtr(ppc_state, page_base) == nullptr ||
+        CI_IsWriteInhibitedPage(ppc_state, page_base))
+      return nullptr;
     const std::optional<u32> phys_opt = mmu.GetTranslatedAddress(page_base);
     if (!phys_opt)
       return nullptr;
@@ -5698,7 +5708,7 @@ s32 CachedInterpreter::StoreLoopFill(PowerPC::PowerPCState& ppc_state,
     return normal_distance;
 
   // --- RAM-not-MMIO guard (load-bearing): host pointer for the WHOLE [base, base+total) range. ---
-  u8* const host = ResolveContiguousRamRange(*mmu, *memory, base, total);
+  u8* const host = ResolveContiguousRamRange(ppc_state, *mmu, *memory, base, total);
   if (host == nullptr)
     return normal_distance;  // not contiguous normal RAM => run the real per-store loop unchanged.
 
@@ -5964,7 +5974,7 @@ void CachedInterpreter::WriteEndBlock(u32 link_target, bool dyn_linkable, bool a
   ASSERT_MSG(DYNA_REC, link != nullptr, "No LinkBlock form for edge {} terminal {}", edge,
              merged_terminal);
   WriteChainable(link, &operands, sizeof(operands), 0, 0, 0);
-  if (dyn_only)
+  if (dyn_only || HasWriteFailed())
     return;
 
   // Record the exit so the upstream linker (FinalizeBlock(block_link) -> LinkBlock -> LinkBlockExits)
@@ -6024,7 +6034,7 @@ void CachedInterpreter::Jit(u32 em_address)
 
 void CachedInterpreter::Jit(u32 em_address, bool clear_cache_and_retry_on_failure)
 {
-  if (IsAlmostFull() || SConfig::GetInstance().bJITNoBlockCache)
+  if (SConfig::GetInstance().bJITNoBlockCache)
   {
     ClearCache();
   }
@@ -6054,10 +6064,10 @@ void CachedInterpreter::Jit(u32 em_address, bool clear_cache_and_retry_on_failur
     return;
   }
 
-  if (SetEmitterStateToFreeCodeRegion())
+  if (SetEmitterStateToFreeCodeRegion() && (GetCodeEnd() - GetCodePtr()) >= 0x10000)
   {
     JitBlock* b = m_block_cache.AllocateBlock(em_address);
-    b->normalEntry = b->near_begin = GetWritableCodePtr();
+    b->normalEntry = b->near_begin = b->near_end = GetWritableCodePtr();
 
     if (DoJit(em_address, b, nextPC))
     {
@@ -6082,6 +6092,8 @@ void CachedInterpreter::Jit(u32 em_address, bool clear_cache_and_retry_on_failur
 
       return;
     }
+    b->linkData.clear();
+    m_block_cache.EraseSingleBlock(*b);
   }
 
   if (clear_cache_and_retry_on_failure)
@@ -6143,7 +6155,8 @@ bool CachedInterpreter::DoJit(u32 em_address, JitBlock* b, u32 nextPC)
   }
   StoreLoopMatch store_loop;
   u32 store_loop_per_iter = 0;
-  if (s_store_loop_ff && !IsDebuggingEnabled() && !jo.memcheck && !m_ppc_state.m_enable_dcache)
+  if (s_store_loop_ff && !IsDebuggingEnabled() && !jo.memcheck && !m_ppc_state.m_enable_dcache &&
+      m_ppc_state.msr.DR)
   {
     store_loop = RecognizeStoreLoop(m_code_buffer.data(), loop_prefix_len, js.blockStart);
     if (store_loop.matched)
@@ -6196,6 +6209,14 @@ bool CachedInterpreter::DoJit(u32 em_address, JitBlock* b, u32 nextPC)
                      js.blockStart, cache_loop.stride, cache_loop.reg_b);
       }
     }
+  }
+
+  if ((store_loop.matched || cache_loop.matched) && loop_prefix_len < code_block.m_num_instructions)
+  {
+    // Stop block compilation at the loop's bdnz so self-modifying / unpacked code following a
+    // store or dcbst/dcbf loop re-dispatches cleanly through iCache instead of running a stale tail.
+    code_block.m_num_instructions = loop_prefix_len;
+    code_block.m_broken = false;
   }
 
   // iCube: the last micro-op record written, so a bc that directly follows the compare feeding it can
@@ -7763,6 +7784,8 @@ void CachedInterpreter::ClearCache()
   m_block_cache.ClearRangesToFree();
   ClearCodeSpace();
   ResetFreeMemoryRanges();
+  s_dyn_generation = 1;
+  std::memset(s_target_cache, 0, sizeof(s_target_cache));
   RefreshConfig();
   s_dead_fprf_elim = Config::Get(Config::MAIN_CIR_DEAD_FPRF_ELIM) && m_fprf;
   m_system.GetPowerPC().RefreshFPRFPolicy();

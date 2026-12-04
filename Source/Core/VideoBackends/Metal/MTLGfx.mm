@@ -607,6 +607,11 @@ bool Metal::Gfx::BindBackbuffer(const ClearColor& clear_color)
 {
   @autoreleasepool
   {
+    if (IsVideoAppInBackground())
+    {
+      m_rendered_to_offscreen = false;
+      return false;
+    }
     CheckForSurfaceChange();
     CheckForSurfaceResize();
     CAMetalLayer* layer = m_layer;
@@ -621,6 +626,13 @@ bool Metal::Gfx::BindBackbuffer(const ClearColor& clear_color)
       return false;
     }
     m_drawable = MRCRetain(next);
+    id<MTLTexture> draw_tex = [m_drawable texture];
+    if (!draw_tex || draw_tex.width == 0 || draw_tex.height == 0)
+    {
+      m_drawable = nullptr;
+      m_rendered_to_offscreen = false;
+      return false;
+    }
     // iCube post-process shaders: when enabled, render the frame into an offscreen color
     // target so the shader chain has a clean (non-drawable) texture to sample, then
     // composite into the drawable at present time (see PresentBackbuffer). Without this,
@@ -629,7 +641,6 @@ bool Metal::Gfx::BindBackbuffer(const ClearColor& clear_color)
     const bool use_post = IsShaderPostEnabled();
     if (use_post)
     {
-      id<MTLTexture> draw_tex = [m_drawable texture];
       if (!m_post_offscreen || [m_post_offscreen width] != draw_tex.width ||
           [m_post_offscreen height] != draw_tex.height ||
           [m_post_offscreen pixelFormat] != draw_tex.pixelFormat)
@@ -662,7 +673,7 @@ bool Metal::Gfx::BindBackbuffer(const ClearColor& clear_color)
     }
     else
     {
-      m_backbuffer->UpdateBackbufferTexture([m_drawable texture]);
+      m_backbuffer->UpdateBackbufferTexture(draw_tex);
       m_rendered_to_offscreen = false;
     }
     SetAndClearFramebuffer(m_backbuffer.get(), clear_color);
@@ -674,6 +685,8 @@ const AbstractTexture* Metal::Gfx::UpscaleForPresent(const AbstractTexture* sour
                                                      const MathUtil::Rectangle<int>& source_rc,
                                                      u32 out_width, u32 out_height)
 {
+  if (IsVideoAppInBackground())
+    return nullptr;
 #ifdef ICUBE_METALFX
   if (m_upscaler_unsupported)
     return nullptr;
@@ -697,6 +710,12 @@ void Metal::Gfx::PresentBackbuffer()
   @autoreleasepool
   {
     g_state_tracker->EndRenderPass();
+    if (m_drawable && IsVideoAppInBackground())
+    {
+      m_backbuffer->UpdateBackbufferTexture(nullptr);
+      m_drawable = nullptr;
+      m_rendered_to_offscreen = false;
+    }
     if (m_drawable)
     {
       const bool use_shader_post = IsShaderPostEnabled();
@@ -926,10 +945,11 @@ SurfaceInfo Metal::Gfx::GetSurfaceInfo() const
     return {};
 
   CGSize size = [m_layer bounds].size;
-  const float scale = [m_layer contentsScale];
+  const float scale = std::max<float>(1.0f, [m_layer contentsScale]);
+  const u32 w = std::max<u32>(1u, static_cast<u32>(std::max<CGFloat>(0.0, size.width) * scale));
+  const u32 h = std::max<u32>(1u, static_cast<u32>(std::max<CGFloat>(0.0, size.height) * scale));
 
-  return {static_cast<u32>(size.width * scale), static_cast<u32>(size.height * scale), scale,
-          Util::ToAbstract([m_layer pixelFormat])};
+  return {w, h, scale, Util::ToAbstract([m_layer pixelFormat])};
 }
 
 // -----------------------------------------------------------------------------

@@ -29,6 +29,7 @@
 #include "Core/PowerPC/JitInterface.h"
 #include "Core/PowerPC/MMU.h"
 #include "Core/PowerPC/PPCSymbolDB.h"
+#include "Core/PrimeHack/HackManager.h"
 #include "Core/System.h"
 
 namespace PowerPC
@@ -311,6 +312,7 @@ void PowerPCManager::Reset()
   for (vm_call& fn : m_ppc_state.vmcall_table) {
     fn = vmcall_noop;
   }
+  prime::NotifySystemReset();
 }
 
 void PowerPCManager::ScheduleInvalidateCacheThreadSafe(u32 address)

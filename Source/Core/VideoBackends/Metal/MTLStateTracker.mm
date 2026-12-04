@@ -402,6 +402,7 @@ void Metal::StateTracker::EndRenderPass()
 
 void Metal::StateTracker::FlushEncoders()
 {
+  const bool in_bg = IsVideoAppInBackground();
   const bool needs_submit = m_current_render_cmdbuf;
   if (needs_submit)
   {
@@ -411,7 +412,7 @@ void Metal::StateTracker::FlushEncoders()
     // EndRenderPass). The blit rides this render cmdbuf, so it inherits the existing completion
     // handler that advances m_last_finished_draw -> ReadLatestBBoxSnapshot knows when it's safe.
     // Must endEncoding before the Sync() upload loop: Metal allows one open encoder per cmdbuf.
-    if (m_bbox_touched_this_cmdbuf && m_state.bbox && m_bbox_snapshot_buffer)
+    if (!in_bg && m_bbox_touched_this_cmdbuf && m_state.bbox && m_bbox_snapshot_buffer)
     {
       const u32 slot = static_cast<u32>(m_current_draw % BBOX_RING);
       id<MTLBlitCommandEncoder> snap = [m_current_render_cmdbuf blitCommandEncoder];
@@ -425,10 +426,13 @@ void Metal::StateTracker::FlushEncoders()
                       size:NUM_BBOX_VALUES * sizeof(BBoxType)];
       [snap endEncoding];
       m_bbox_ring_draw[slot] = m_current_draw;  // tag the slot; retirement is gated by completion
-      m_bbox_touched_this_cmdbuf = false;
     }
-    for (int i = 0; i <= static_cast<int>(UploadBuffer::Last); ++i)
-      Sync(m_upload_buffers[i]);
+    m_bbox_touched_this_cmdbuf = false;
+    if (!in_bg)
+    {
+      for (int i = 0; i <= static_cast<int>(UploadBuffer::Last); ++i)
+        Sync(m_upload_buffers[i]);
+    }
   }
 
   if (!m_manual_buffer_upload)
@@ -437,22 +441,52 @@ void Metal::StateTracker::FlushEncoders()
   }
   else if (m_upload_cmdbuf)
   {
-    [m_upload_encoder updateFence:m_fence];
+    if (!in_bg)
+      [m_upload_encoder updateFence:m_fence];
     [m_upload_encoder endEncoding];
-    [m_upload_cmdbuf commit];
+    if (!in_bg)
+      [m_upload_cmdbuf commit];
     m_upload_encoder = nullptr;
     m_upload_cmdbuf = nullptr;
   }
   if (m_texture_upload_cmdbuf)
   {
     [m_texture_upload_encoder endEncoding];
-    [m_texture_upload_cmdbuf commit];
+    if (!in_bg)
+      [m_texture_upload_cmdbuf commit];
     m_texture_upload_encoder = nullptr;
     m_texture_upload_cmdbuf = nullptr;
   }
 
   if (!needs_submit)
     return;
+
+  if (in_bg)
+  {
+    // Defense-in-depth on iOS: never call [MTLCommandBuffer commit] while backgrounded (which
+    // triggers gpusReturnNotPermittedKillClient SIGKILL). Release m_current_render_cmdbuf first so
+    // any ScopedPerfQueryCompletion blocks attached by EnablePerfQuery retire their query counts
+    // cleanly without self-deadlocking on m_backref->mtx, then retire m_current_perf_query and
+    // draw accounting under m_backref->mtx.
+    m_current_render_cmdbuf = nullptr;
+    {
+      std::lock_guard<std::mutex> guard(m_backref->mtx);
+      if (m_current_perf_query)
+      {
+        if (PerfQuery* query = static_cast<PerfQuery*>(g_perf_query.get()))
+        {
+          query->ReturnResults(m_current_perf_query->contents, nullptr, 0,
+                               m_current_perf_query->query_id);
+        }
+        m_perf_query_tracker_cache.emplace_back(std::move(m_current_perf_query));
+      }
+      const u64 newval =
+          std::max(m_current_draw, m_last_finished_draw.load(std::memory_order_relaxed));
+      m_last_finished_draw.store(newval, std::memory_order_release);
+    }
+    m_current_draw++;
+    return;
+  }
 
   [m_current_render_cmdbuf
       addCompletedHandler:[backref = m_backref, draw = m_current_draw,
@@ -751,6 +785,37 @@ std::shared_ptr<Metal::StateTracker::PerfQueryTracker> Metal::StateTracker::NewP
   }
 }
 
+struct Metal::StateTracker::ScopedPerfQueryCompletion
+{
+  std::shared_ptr<StateTracker::Backref> backref;
+  std::shared_ptr<StateTracker::PerfQueryTracker> q;
+
+  ScopedPerfQueryCompletion(std::shared_ptr<StateTracker::Backref> backref_,
+                            std::shared_ptr<StateTracker::PerfQueryTracker> q_)
+      : backref(std::move(backref_)), q(std::move(q_))
+  {
+  }
+
+  void Retire(bool valid)
+  {
+    if (!q)
+      return;
+    std::lock_guard<std::mutex> guard(backref->mtx);
+    if (StateTracker* tracker = backref->state_tracker)
+    {
+      if (PerfQuery* query = static_cast<PerfQuery*>(g_perf_query.get()))
+      {
+        query->ReturnResults(q->contents, valid ? q->groups.data() : nullptr,
+                             valid ? q->groups.size() : 0, q->query_id);
+      }
+      tracker->m_perf_query_tracker_cache.emplace_back(std::move(q));
+    }
+    q.reset();
+  }
+
+  ~ScopedPerfQueryCompletion() { Retire(false); }
+};
+
 void Metal::StateTracker::EnablePerfQuery(PerfQueryGroup group, u32 query_id)
 {
   m_state.perf_query_group = group;
@@ -762,16 +827,9 @@ void Metal::StateTracker::EnablePerfQuery(PerfQueryGroup group, u32 query_id)
       EndRenderPass();
     if (m_current_perf_query)
     {
-      [m_current_render_cmdbuf
-          addCompletedHandler:[backref = m_backref, q = std::move(m_current_perf_query)](id) {
-            std::lock_guard<std::mutex> guard(backref->mtx);
-            if (StateTracker* tracker = backref->state_tracker)
-            {
-              if (PerfQuery* query = static_cast<PerfQuery*>(g_perf_query.get()))
-                query->ReturnResults(q->contents, q->groups.data(), q->groups.size(), q->query_id);
-              tracker->m_perf_query_tracker_cache.emplace_back(std::move(q));
-            }
-          }];
+      auto holder = std::make_shared<ScopedPerfQueryCompletion>(m_backref,
+                                                                std::move(m_current_perf_query));
+      [m_current_render_cmdbuf addCompletedHandler:[holder](id) { holder->Retire(true); }];
       m_current_perf_query.reset();
     }
   }
