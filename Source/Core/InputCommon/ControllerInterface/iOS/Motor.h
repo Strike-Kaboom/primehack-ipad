@@ -29,14 +29,15 @@ public:
   ~Motor();
 
   bool StartEngine();
+  static void PlayTransientCue(const void* controller_key, float intensity, float sharpness);
 
   std::string GetName() const override;
   void SetState(ControlState state) override;
 
 private:
-  friend void PlayControllerTransientCue(const void* controller_key, float intensity,
-                                         float sharpness);
   struct State;
+  struct Registry;
+  static Registry& GetRegistry();
   const std::shared_ptr<State> m_state;
   const std::string m_name;
   const void* const m_controller_key;

@@ -37,7 +37,7 @@ struct JitBlockData
   u8* normalEntry = nullptr;
 
   // The features that this block was compiled with support for.
-  CPUEmuFeatureFlags feature_flags = 0;
+  CPUEmuFeatureFlags feature_flags{};
   // The effective address (PC) for the beginning of the block.
   u32 effectiveAddress = 0;
   // The physical address of the code represented by this block.

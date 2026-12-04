@@ -327,22 +327,34 @@ struct Motor::State
   Clock::time_point next_start_attempt = Clock::time_point::min();
 };
 
-namespace
+struct Motor::Registry
 {
-std::mutex s_controller_motors_lock;
-std::unordered_map<const void*, std::weak_ptr<Motor::State>> s_controller_motors;
-}  // namespace
+  std::mutex lock;
+  std::unordered_map<const void*, std::weak_ptr<Motor::State>> motors;
+};
+
+Motor::Registry& Motor::GetRegistry()
+{
+  static Registry* const s_registry = new Registry();
+  return *s_registry;
+}
 
 void PlayControllerTransientCue(const void* controller_key, float intensity, float sharpness)
+{
+  Motor::PlayTransientCue(controller_key, intensity, sharpness);
+}
+
+void Motor::PlayTransientCue(const void* controller_key, float intensity, float sharpness)
 {
   if (!controller_key || RumbleDestination() == 0)
     return;
 
-  std::weak_ptr<Motor::State> weak_state;
+  std::weak_ptr<State> weak_state;
   {
-    std::lock_guard<std::mutex> guard(s_controller_motors_lock);
-    const auto it = s_controller_motors.find(controller_key);
-    if (it == s_controller_motors.end())
+    auto& reg = GetRegistry();
+    std::lock_guard<std::mutex> guard(reg.lock);
+    const auto it = reg.motors.find(controller_key);
+    if (it == reg.motors.end())
       return;
     weak_state = it->second;
   }
@@ -415,8 +427,9 @@ Motor::Motor(CHHapticEngine* engine, const std::string name, const void* control
 {
   if (m_controller_key)
   {
-    std::lock_guard<std::mutex> guard(s_controller_motors_lock);
-    s_controller_motors[m_controller_key] = m_state;
+    auto& reg = GetRegistry();
+    std::lock_guard<std::mutex> guard(reg.lock);
+    reg.motors[m_controller_key] = m_state;
   }
   // PrimeHack for iPad: an in-flight callback can outlive the Motor during disconnect.
   const std::weak_ptr<State> weak_state = m_state;
@@ -464,12 +477,13 @@ Motor::~Motor()
 {
   if (m_controller_key)
   {
-    std::lock_guard<std::mutex> guard(s_controller_motors_lock);
-    const auto it = s_controller_motors.find(m_controller_key);
-    if (it != s_controller_motors.end() && !it->second.owner_before(m_state) &&
+    auto& reg = GetRegistry();
+    std::lock_guard<std::mutex> guard(reg.lock);
+    const auto it = reg.motors.find(m_controller_key);
+    if (it != reg.motors.end() && !it->second.owner_before(m_state) &&
         !m_state.owner_before(it->second))
     {
-      s_controller_motors.erase(it);
+      reg.motors.erase(it);
     }
   }
   {
