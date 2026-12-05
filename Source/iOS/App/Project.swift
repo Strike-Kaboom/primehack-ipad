@@ -934,34 +934,33 @@ let project = Project(
         // clients/romm-swift there). The RomM client used to be a vendored snapshot under
         // Externals/RomMClient, kept only until the server repo published it as a product.
         .remote(url: "https://github.com/Provenance-Emu/emulator-content-server.git", requirement: .revision("8387f9bc4739fb3575d96eb27cec42216c5ac3a0")),
-        .remote(url: "https://github.com/Provenance-Emu/PVWebServer.git", requirement: .upToNextMajor(from: "1.3.1")),
-        .remote(url: "https://github.com/Provenance-Emu/PVContinuity.git", requirement: .upToNextMajor(from: "1.0.0")),
-        .remote(url: "https://github.com/Provenance-Emu/PVSyncRules.git", requirement: .upToNextMajor(from: "1.0.2")),
-        .remote(url: "https://github.com/Provenance-Emu/PVHelp.git", requirement: .upToNextMajor(from: "1.0.0")),
-        .remote(url: "https://github.com/Provenance-Emu/PVLibrarySnapshot.git", requirement: .upToNextMajor(from: "1.0.0")),
+        // PrimeHack for iPad: pin SPM packages to the exact Xcode 26.3-compatible releases verified
+        // in Build 46. Upstream 1.2.0+ XCFrameworks are built on Xcode 27.2 and emit Swift `::`
+        // module-selector syntax in `.swiftinterface` files that Xcode 26.3 on macos-26 rejects.
+        .remote(url: "https://github.com/Provenance-Emu/PVWebServer.git", requirement: .exact("1.3.5")),
+        .remote(url: "https://github.com/Provenance-Emu/PVContinuity.git", requirement: .exact("1.0.1")),
+        .remote(url: "https://github.com/Provenance-Emu/PVSyncRules.git", requirement: .exact("1.0.4")),
+        .remote(url: "https://github.com/Provenance-Emu/PVHelp.git", requirement: .exact("1.0.2")),
+        .remote(url: "https://github.com/Provenance-Emu/PVLibrarySnapshot.git", requirement: .exact("1.0.2")),
         // Keep this wrapper local: Xcode rejects PLzmaSDK unsafe build flags
         // across a remote package boundary (see PLzmaShim/Package.swift).
         .local(path: "../PLzmaShim"),
         // PVSyncRules is declared once above and shared by PVContinuity (WS-4)
         // and PVCloudSync (WS-5); a duplicate .local(path:) fails tuist generate.
-        .remote(url: "https://github.com/Provenance-Emu/PVCloudSync.git", requirement: .upToNextMajor(from: "1.1.0")),
+        .remote(url: "https://github.com/Provenance-Emu/PVCloudSync.git", requirement: .exact("1.1.1")),
         // Streaming patch engine shared with iFly and Provenance. Change it in that repo, tag a
         // release, then bump the version here; there is no local copy to edit.
-        .remote(url: "https://github.com/Provenance-Emu/PVPatchEngine.git", requirement: .upToNextMajor(from: "1.0.0")),
-        .remote(url: "https://github.com/marmelroy/Zip.git", requirement: .upToNextMajor(from: "2.1.2")),
+        .remote(url: "https://github.com/Provenance-Emu/PVPatchEngine.git", requirement: .exact("1.0.2")),
+        .remote(url: "https://github.com/marmelroy/Zip.git", requirement: .exact("2.1.2")),
         // Format 2 runtime and baker, pinned to the shared package revision.
         .remote(url: "https://github.com/Provenance-Emu/SkinKit.git", requirement: .revision("ab9dbb008675a03f9820e2b7c9a0f228ca5eae6d")),
-        .remote(url: "https://github.com/tsolomko/SWCompression.git", requirement: .upToNextMajor(from: "4.9.0")),
-        .remote(url: "https://github.com/OatmealDome/UICollectionViewLeftAlignedLayout", requirement: .upToNextMajor(from: "1.0.0")),
-        .remote(url: "https://github.com/rileytestut/AltKit.git", requirement: .upToNextMajor(from: "0.0.2")),
+        .remote(url: "https://github.com/tsolomko/SWCompression.git", requirement: .exact("4.9.1")),
+        .remote(url: "https://github.com/OatmealDome/UICollectionViewLeftAlignedLayout", requirement: .exact("1.0.4")),
+        .remote(url: "https://github.com/rileytestut/AltKit.git", requirement: .exact("0.0.2")),
         // Sentry crash/error reporting (added via the Sentry installer; replicated here so it
         // survives `tuist generate`, which regenerates the gitignored iCube.xcodeproj). Pinned to
-        // the resolved major; Package.resolved had 8.58.3 (installer floor was 8.0.0).
-        // Floor 9.29.2 (ICUBE-A6): 9.29.1's static binary drops the `isMetricKitEvent` category
-        // unless the app links with -ObjC, and SentryClient.prepareEvent calls it, so every
-        // MetricKit diagnostic crashed the app. CI resolves fresh (Package.resolved is
-        // gitignored), so the floor is what keeps 9.29.1 out.
-        .remote(url: "https://github.com/getsentry/sentry-cocoa", requirement: .upToNextMajor(from: "9.29.2")),
+        // 9.35.0 so fresh CI resolution stays reproducible on Xcode 26.3.
+        .remote(url: "https://github.com/getsentry/sentry-cocoa", requirement: .exact("9.35.0")),
     ],
     settings: .settings(
         base: projectBase,
