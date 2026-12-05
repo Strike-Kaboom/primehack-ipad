@@ -78,6 +78,8 @@ jobs:
     steps:
       - name: Check out the source (without submodules yet)
         uses: actions/checkout@v4
+        with:
+          fetch-depth: 5
 
       - name: Check out submodules (skipping Windows-only ones)
         run: |
@@ -123,6 +125,7 @@ jobs:
       # The core build directory is cached between runs, so rebuilds after small
       # changes take minutes instead of an hour.
       - name: Restore Dolphin core cache
+        id: core-cache
         uses: actions/cache/restore@v4
         with:
           path: |
@@ -163,8 +166,21 @@ jobs:
         env:
           # generate = instrumented core; off = ignore pgo/icube.profdata; empty = automatic.
           DOL_PGO: ${{ inputs.pgo == 'generate' && 'generate' || (inputs.pgo == 'off' && 'off' || '') }}
+          MATCHED_CACHE_KEY: ${{ steps.core-cache.outputs.cache-matched-key }}
         run: |
           set -euo pipefail
+          cached_sha="${MATCHED_CACHE_KEY##*-}"
+          if [ "${DOL_PGO:-}" != "generate" ] \
+             && [ -d build/xcframework/PVlibDolphin.xcframework ] \
+             && [ -d build/xcframework/PVlibDolphin-ios.framework ] \
+             && [[ "$cached_sha" =~ ^[0-9a-f]{40}$ ]] \
+             && git cat-file -e "${cached_sha}^{commit}" 2>/dev/null \
+             && git diff --quiet "$cached_sha" HEAD -- CMakeLists.txt BuildiOSXCFramework.py Source/Core Externals Data Languages pgo; then
+            echo "Core inputs unchanged since cached commit ${cached_sha::8}: reusing prebuilt PVlibDolphin.xcframework."
+            touch build/xcframework/PVlibDolphin-ios.framework/PVlibDolphin-ios || true
+            ls -d build/xcframework/*
+            exit 0
+          fi
           python3 BuildiOSXCFramework.py --platforms OS64
           ls -d build/xcframework/* || { echo "::error::No xcframework produced"; exit 1; }
 

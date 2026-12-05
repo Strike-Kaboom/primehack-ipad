@@ -402,11 +402,6 @@ final class PrimeHackAdaptiveTriggers {
                        missileEmpty: missileEmpty)
       states[id] = state
     }
-    #if os(iOS) && canImport(CoreHaptics)
-    for (id, st) in states where !seen.contains(id) {
-      st.cuePlayer?.stop()
-    }
-    #endif
     states = states.filter { seen.contains($0.key) }
     if seen.isEmpty {
       stopTimer()
