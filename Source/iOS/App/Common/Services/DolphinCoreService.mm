@@ -13,6 +13,7 @@
 #import "Core/DolphinAnalytics.h"
 #import "Core/HW/GCPad.h"
 #import "Core/HW/Wiimote.h"
+#import "Core/PowerPC/PowerPC.h"
 #import "Core/System.h"
 #ifdef USE_RETRO_ACHIEVEMENTS
 #import "Core/AchievementManager.h"
@@ -43,6 +44,7 @@
 #include <chrono>
 #include <cstdlib>
 #include <memory>
+#include <mutex>
 #include <thread>
 #include <unistd.h>
 

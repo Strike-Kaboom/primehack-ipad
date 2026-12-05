@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 
 #import "DOLPrimeHackBridge.h"
+#import <GameController/GameController.h>
 
 #include <algorithm>
 #include <cmath>
