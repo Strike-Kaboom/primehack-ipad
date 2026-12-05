@@ -588,6 +588,7 @@ struct TVLibraryView: View {
 #endif
   @State private var showSettings = false
   @State private var didReloadOnce = false
+  @State private var libraryObserverTokens: [NSObjectProtocol] = []
   @State private var navigateTo: TVGameItem?
 #if !APPSTORE
   @State private var showUpdateRegions = false
@@ -634,10 +635,16 @@ struct TVLibraryView: View {
           // on disk — booting one would fail (or worse). Show a placeholder so a
           // stray tap during a capture run cannot break the pass.
           if item.isDemoItem {
-            ScreenshotDemoUnavailableView(title: item.title)
+            AnyView(ScreenshotDemoUnavailableView(title: item.title))
           } else {
-            EmulationScreen(game: item)
-              .onAppear { NSLog("[INPUT] NavigationDestination -> EmulationScreen for game: %@", item.title) }
+            // PrimeHack for iPad: type-erase at the navigationDestination boundary so
+            // NavigationStack.init(root:) does not inline EmulationScreen's 40-deep generic
+            // ModifiedContent tree into TVLibraryView's type metadata and overflow the 1 MB
+            // main-thread stack inside libswiftCore TypeDecoder::decodeMangledType at launch.
+            AnyView(
+              EmulationScreen(game: item)
+                .onAppear { NSLog("[INPUT] NavigationDestination -> EmulationScreen for game: %@", item.title) }
+            )
           }
         }
       }
@@ -733,7 +740,7 @@ struct TVLibraryView: View {
       // Presented, not pushed: Settings brings its own NavigationStack, and inside the library's stack the
       // chevron on a leaf popped Settings along with it, straight back to the library.
       .fullScreenCover(isPresented: $navigateToSettings) {
-        SettingsRootView(onClose: { navigateToSettings = false })
+        AnyView(SettingsRootView(onClose: { navigateToSettings = false }))
       }
       .toolbar { ToolbarItem(placement: .bottomBar) { RemoteScanProgressView() } }
       // Search moved into the combined bottom `LibrarySearchFilterBar` (see
@@ -2526,7 +2533,7 @@ struct TVLibraryView: View {
 #endif
   }
 
-  var body: some View {
+  private var libraryCoreStack: some View {
     NavigationStack {
       navigationConfiguration
     }
@@ -2614,49 +2621,64 @@ struct TVLibraryView: View {
       } else {
         LibraryTipsState.welcomeFinished(choseAnAction: false)
       }
-    }
-    .onReceive(NotificationCenter.default.publisher(for: NSNotification.Name("DOLLaunchGameByGameID"))) { note in
-      guard let gameID = note.userInfo?["gameID"] as? String else { return }
-      spotlightLaunchByGameID(gameID, attempts: 10)
-    }
-    .onReceive(NotificationCenter.default.publisher(for: .DOLLaunchGameAtPath)) { note in
-      if let item = DiscPatchFlow.claimLaunch(note) { selectGame(item) }
-    }
-    .onReceive(NotificationCenter.default.publisher(for: .DOLShowModsForGame)) { note in
-      guard let gameID = note.userInfo?[ModBrowserPresenter.gameIDKey] as? String else { return }
-      Task { @MainActor in
-        if let item = ModdedLibrary.baseGame(withGameID: gameID, in: model.allGames) { showModsFor = item }
-      }
-    }
-    .onReceive(NotificationCenter.default.publisher(for: NSNotification.Name("DOLShowImportGame"))) { _ in
+
+      // Register NotificationCenter observers via @State tokens rather than chaining 8 .onReceive
+      // modifiers (each .onReceive wraps TVLibraryView.body in another nested ModifiedContent generic
+      // layer, which overflows libswiftCore's recursive TypeDecoder on the 1 MB main-thread stack).
+      if libraryObserverTokens.isEmpty {
+        let nc = NotificationCenter.default
+        libraryObserverTokens = [
+          nc.addObserver(forName: NSNotification.Name("DOLLaunchGameByGameID"), object: nil, queue: .main) { note in
+            guard let gameID = note.userInfo?["gameID"] as? String else { return }
+            spotlightLaunchByGameID(gameID, attempts: 10)
+          },
+          nc.addObserver(forName: .DOLLaunchGameAtPath, object: nil, queue: .main) { note in
+            if let item = DiscPatchFlow.claimLaunch(note) { selectGame(item) }
+          },
+          nc.addObserver(forName: .DOLShowModsForGame, object: nil, queue: .main) { note in
+            guard let gameID = note.userInfo?[ModBrowserPresenter.gameIDKey] as? String else { return }
+            Task { @MainActor in
+              if let item = ModdedLibrary.baseGame(withGameID: gameID, in: model.allGames) { showModsFor = item }
+            }
+          },
+          nc.addObserver(forName: NSNotification.Name("DOLShowImportGame"), object: nil, queue: .main) { _ in
 #if os(iOS) || targetEnvironment(macCatalyst)
-      showImportSoftwarePicker = true
+            showImportSoftwarePicker = true
 #endif
-    }
-    .onReceive(NotificationCenter.default.publisher(for: NSNotification.Name("DOLShowSettings"))) { _ in
+          },
+          nc.addObserver(forName: NSNotification.Name("DOLShowSettings"), object: nil, queue: .main) { _ in
 #if os(iOS) || targetEnvironment(macCatalyst)
-      navigateToSettings = true
+            navigateToSettings = true
 #endif
-    }
-    .onReceive(NotificationCenter.default.publisher(for: NSNotification.Name("DOLShowSnackbar"))) { note in
-      if let text = note.userInfo?["text"] as? String {
-        snackbarText = text
-        withAnimation { snackbarVisible = true }
-        DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { withAnimation { snackbarVisible = false } }
-      }
-    }
-    .onReceive(NotificationCenter.default.publisher(for: NSNotification.Name("DOLImportFileFinishedNotification"))) { _ in
-      Task { @MainActor in
-        LibraryAddedDateStore.recordRecentImportsInSoftwareFolder()
-        model.rescan()
-      }
-    }
-    .onReceive(NotificationCenter.default.publisher(for: NSNotification.Name("DSUNewClientApproval"))) { note in
+          },
+          nc.addObserver(forName: NSNotification.Name("DOLShowSnackbar"), object: nil, queue: .main) { note in
+            if let text = note.userInfo?["text"] as? String {
+              snackbarText = text
+              withAnimation { snackbarVisible = true }
+              DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { withAnimation { snackbarVisible = false } }
+            }
+          },
+          nc.addObserver(forName: NSNotification.Name("DOLImportFileFinishedNotification"), object: nil, queue: .main) { _ in
+            Task { @MainActor in
+              LibraryAddedDateStore.recordRecentImportsInSoftwareFolder()
+              model.rescan()
+            }
+          },
+          nc.addObserver(forName: NSNotification.Name("DSUNewClientApproval"), object: nil, queue: .main) { note in
 #if os(iOS)
-      // The one-tap session asks on its own screen; the banner would only show up behind it.
-      if MainActor.assumeIsolated({ PhoneControllerSession.isActive }) { return }
+            // The one-tap session asks on its own screen; the banner would only show up behind it.
+            if MainActor.assumeIsolated({ PhoneControllerSession.isActive }) { return }
 #endif
-      if let addr = note.userInfo?["address"] as? String { approvalBannerAddr = addr }
+            if let addr = note.userInfo?["address"] as? String { approvalBannerAddr = addr }
+          },
+        ]
+      }
+    }
+    .onDisappear {
+      for token in libraryObserverTokens {
+        NotificationCenter.default.removeObserver(token)
+      }
+      libraryObserverTokens.removeAll()
     }
 #if os(tvOS)
     .fullScreenCover(isPresented: $showSettings) { SettingsRootView().interactiveDismissDisabled(true) }
@@ -2742,6 +2764,10 @@ struct TVLibraryView: View {
           if !model.showReplaceAlert, model.pendingSelection != nil { cancelReplacement() }
         }
       }
+  }
+
+  var body: some View {
+    AnyView(libraryCoreStack)
       .sheet(item: $showPropertiesFor) { TVSoftwarePropertiesView(item: $0).claimsController() }
       #if os(tvOS)
       .fullScreenCover(item: $editLibraryMetadataFor) { LibraryMetadataEditor(item: $0).claimsController() }

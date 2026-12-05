@@ -1088,7 +1088,7 @@ struct EmulationScreen: View {
       TVEmulationBridge.setWiiIMUPointEnabled(false, forWiimote: touchSlot)
     }
     .fullScreenCover(isPresented: $showPauseMenu) {
-      pauseMenu(platform: .ios)
+      AnyView(pauseMenu(platform: .ios))
     }
     .fileImporter(isPresented: $showSkyImporter, allowedContentTypes: [.data], allowsMultipleSelection: true) { result in
       if case .success(let urls) = result {
@@ -1310,25 +1310,28 @@ struct EmulationScreen: View {
         }
       }
     }
-    .onChange(of: showPauseMenu) { _, visible in
-      if visible { showQuickMenu = false }
-      else { pauseStartsInSaveBrowser = false; pauseStartsInPerformance = false; pauseStartsInControllers = false }
-      syncMenuControllerLeases()
-      postOverlayVisibility()
-      isPaused = TVEmulationBridge.isPaused()
-      // The fullScreenCover transition perturbs the GeometryReader size and the Metal
-      // surface never resizes itself (updateUIViewController is empty), so without this
-      // the game could come back small, bottom-left, or half off screen until the next
-      // rotation.
-      if !visible {
-        resetIdleSleepTimer()
-        TVEmulationBridge.resizeSurfaceNow()
+    .onChange(of: OverlayMenuVisibility(pause: showPauseMenu, quick: showQuickMenu)) { oldState, newState in
+      if newState.pause != oldState.pause {
+        if newState.pause { showQuickMenu = false }
+        else { pauseStartsInSaveBrowser = false; pauseStartsInPerformance = false; pauseStartsInControllers = false }
+        isPaused = TVEmulationBridge.isPaused()
+        // The fullScreenCover transition perturbs the GeometryReader size and the Metal
+        // surface never resizes itself (updateUIViewController is empty), so without this
+        // the game could come back small, bottom-left, or half off screen until the next
+        // rotation.
+        if !newState.pause {
+          resetIdleSleepTimer()
+          TVEmulationBridge.resizeSurfaceNow()
+        }
       }
-    }
-    .onChange(of: showQuickMenu) {
       syncMenuControllerLeases()
       postOverlayVisibility()
     }
+  }
+
+  private struct OverlayMenuVisibility: Equatable {
+    let pause: Bool
+    let quick: Bool
   }
 
   private func syncMenuControllerLeases() {
