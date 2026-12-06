@@ -131,6 +131,7 @@ struct PrimeHackSettingsState: Equatable {
   var enabled = true
   var controllerOnly = true
   var adaptiveTriggers = true
+  var fireTriggerMode = 0
   var triggerStrength = 1
   var dualSenseLightbar = true
   var lightbarBrightness = 1
@@ -213,6 +214,11 @@ struct PrimeHackSettingsState: Equatable {
     (L("Medium"), 1),
     (L("Strong"), 2),
   ]
+  static let fireTriggerModeOptions: [(String, Int)] = [
+    (L("Smart Rapid-Fire"), 0),
+    (L("Charge Rumble Only"), 1),
+    (L("Classic Click"), 2),
+  ]
   static let lightbarBrightnessOptions: [(String, Int)] = [
     (L("Subtle"), 0),
     (L("Medium"), 1),
@@ -249,6 +255,7 @@ enum PrimeHackSettingsChange: Equatable {
   case enabled(Bool)
   case controllerOnly(Bool)
   case adaptiveTriggers(Bool)
+  case fireTriggerMode(Int)
   case triggerStrength(Int)
   case dualSenseLightbar(Bool)
   case lightbarBrightness(Int)
@@ -321,8 +328,15 @@ enum PrimeHackSettingsModelBuilder {
                          L("Your game controller is always Player 1, in every game, and the on-screen controls are never used. Takes effect when a game starts or a controller connects."),
                          defaultValue: true, set: { apply(.controllerOnly($0)) }),
       SettingsRow.toggle("primehack-adaptive-triggers", L("Adaptive Triggers (DualSense)"), s.adaptiveTriggers,
-                         L("R2 clicks like a trigger tuned to your active beam and hums as a charge builds; L2 pushes back lightly for lock-on. Only in the Metroid Prime games, never in menus."),
+                         L("R2 rumbles as a Charge Beam builds (with gentle single-shot feedback that goes slack during rapid fire); L2 pushes back lightly for lock-on. Only in the Metroid Prime games, never in menus."),
                          defaultValue: true, set: { apply(.adaptiveTriggers($0)) }),
+      SettingsRow.picker("primehack-r2-fire-mode", L("Fire Trigger Feel (R2)"),
+                         PrimeHackSettingsState.fireTriggerModeOptions, s.fireTriggerMode,
+                         L("Smart Rapid-Fire gives a gentle click on single shots and goes completely slack when spamming shots; Charge Rumble Only removes the click entirely and only rumbles when holding to charge; Classic Click clicks on every shot."),
+                         enabled: s.adaptiveTriggers,
+                         defaultValue: 0,
+                         disabledReason: L("Enable Adaptive Triggers (DualSense) first."),
+                         set: { apply(.fireTriggerMode($0)) }),
       SettingsRow.picker("primehack-trigger-strength", L("Trigger Strength"),
                          PrimeHackSettingsState.triggerStrengthOptions, s.triggerStrength,
                          L("How firm the DualSense adaptive trigger resistance and charge vibration feel."),
@@ -693,6 +707,7 @@ struct PrimeHackSettingsView: View {
     s.enabled = PrimeHackBridge.enabled()
     s.controllerOnly = ControllerManager.controllerOnly()
     s.adaptiveTriggers = PrimeHackAdaptiveTriggers.isEnabled()
+    s.fireTriggerMode = PrimeHackAdaptiveTriggers.fireTriggerMode()
     s.triggerStrength = PrimeHackAdaptiveTriggers.triggerStrengthLevel()
     s.dualSenseLightbar = PrimeHackAdaptiveTriggers.isLightbarEnabled()
     s.lightbarBrightness = PrimeHackAdaptiveTriggers.lightbarBrightnessLevel()
@@ -754,6 +769,7 @@ struct PrimeHackSettingsView: View {
     case .enabled(let v): state.enabled = v; PrimeHackBridge.setEnabled(v)
     case .controllerOnly(let v): state.controllerOnly = v; ControllerManager.setControllerOnly(v)
     case .adaptiveTriggers(let v): state.adaptiveTriggers = v; PrimeHackAdaptiveTriggers.setEnabled(v)
+    case .fireTriggerMode(let v): state.fireTriggerMode = v; PrimeHackAdaptiveTriggers.setFireTriggerMode(v)
     case .triggerStrength(let v): state.triggerStrength = v; PrimeHackAdaptiveTriggers.setTriggerStrengthLevel(v)
     case .dualSenseLightbar(let v): state.dualSenseLightbar = v; PrimeHackAdaptiveTriggers.setLightbarEnabled(v)
     case .lightbarBrightness(let v): state.lightbarBrightness = v; PrimeHackAdaptiveTriggers.setLightbarBrightnessLevel(v)

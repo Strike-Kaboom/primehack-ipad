@@ -25,6 +25,7 @@ final class PrimeHackAdaptiveTriggers {
 
   static let enabledDefaultsKey = "primehack_adaptive_triggers"
   static let triggerStrengthDefaultsKey = "primehack_adaptive_trigger_strength"
+  static let fireTriggerModeDefaultsKey = "primehack_r2_fire_mode"
   static let lightbarDefaultsKey = "primehack_dualsense_lightbar"
   static let lightbarBrightnessDefaultsKey = "primehack_lightbar_brightness"
   static let rumbleStrengthDefaultsKey = "primehack_rumble_strength"
@@ -50,6 +51,19 @@ final class PrimeHackAdaptiveTriggers {
 
   nonisolated static func setTriggerStrengthLevel(_ level: Int, in defaults: UserDefaults = .standard) {
     defaults.set(min(max(level, 0), 2), forKey: triggerStrengthDefaultsKey)
+    NotificationCenter.default.post(name: settingsChangedNotification, object: nil)
+  }
+
+  /// 0 = Smart Rapid-Fire (soft click; goes slack during rapid fire, default),
+  /// 1 = Charge Rumble Only (no click wall; only Charge Beam hold rumbling),
+  /// 2 = Classic Click (click on every shot + Charge Beam rumbling).
+  nonisolated static func fireTriggerMode(in defaults: UserDefaults = .standard) -> Int {
+    guard let raw = defaults.object(forKey: fireTriggerModeDefaultsKey) as? Int else { return 0 }
+    return min(max(raw, 0), 2)
+  }
+
+  nonisolated static func setFireTriggerMode(_ mode: Int, in defaults: UserDefaults = .standard) {
+    defaults.set(min(max(mode, 0), 2), forKey: fireTriggerModeDefaultsKey)
     NotificationCenter.default.post(name: settingsChangedNotification, object: nil)
   }
 
@@ -114,7 +128,8 @@ final class PrimeHackAdaptiveTriggers {
   /// The trigger setup last written to a controller, so a mode is only sent when it changes.
   private enum RightMode: Equatable {
     case off
-    case ready(BeamFeel, Int)
+    case softReady(BeamFeel, Int)
+    case classicReady(BeamFeel, Int)
     /// 1...10: how far the charge has built.
     case charging(Int, BeamFeel, Int)
     case charged(BeamFeel, Int)
@@ -136,6 +151,11 @@ final class PrimeHackAdaptiveTriggers {
     /// suppressing a phantom click/charge until the player releases R2.
     var wasFireActive = false
     var waitForRightRelease = false
+    /// Rapid-fire relief tracking so spamming single shots goes completely slack instead of fatiguing the finger.
+    var wasPastFirePoint = false
+    var lastShotTime: CFTimeInterval?
+    var rapidFireUntil: CFTimeInterval = 0
+    var waitCleanReleaseForDetent = false
     var lightTint: LightTint?
     var originalLightColor: GCColor?
     var lastDamageCounter: UInt?
@@ -151,6 +171,10 @@ final class PrimeHackAdaptiveTriggers {
   private static let chargeDelay: CFTimeInterval = 0.3
   /// Seconds after which a charge counts as full.
   private static let chargeFull: CFTimeInterval = 1.1
+  /// Max gap between two R2 pulls that counts as rapid-fire spamming.
+  private static let rapidFireInterval: CFTimeInterval = 0.65
+  /// How long R2 stays slack after each rapid-fire tap before re-arming a soft detent at rest.
+  private static let rapidFireHold: CFTimeInterval = 0.85
 
   private init() {}
 
@@ -364,6 +388,7 @@ final class PrimeHackAdaptiveTriggers {
     let visorKind = PrimeHackBridge.activeVisorKind()
     let beamKind = PrimeHackBridge.activeBeamKind()
     let triggerStrength = Self.triggerStrengthLevel()
+    let fireMode = Self.fireTriggerMode()
     let brightnessLevel = Self.lightbarBrightnessLevel()
     let beamFeel = Self.beamFeelFor(beamKind: beamKind, inHypermode: inHypermode)
 
@@ -392,6 +417,7 @@ final class PrimeHackAdaptiveTriggers {
                      hasChargeBeam: hasChargeBeam,
                      beamFeel: beamFeel,
                      strengthLevel: triggerStrength,
+                     fireMode: fireMode,
                      now: now)
       updateLightbar(controller, state: &state, tint: isPlayer1 ? lightTint : nil)
       updateHapticCues(controller,
@@ -457,6 +483,7 @@ final class PrimeHackAdaptiveTriggers {
                               hasChargeBeam: Bool,
                               beamFeel: BeamFeel,
                               strengthLevel: Int,
+                              fireMode: Int,
                               now: CFTimeInterval) {
     guard active else {
       apply(.off, to: pad.rightTrigger, state: &state)
@@ -464,6 +491,10 @@ final class PrimeHackAdaptiveTriggers {
       state.pressStart = nil
       state.wasFireActive = false
       state.waitForRightRelease = false
+      state.wasPastFirePoint = false
+      state.lastShotTime = nil
+      state.rapidFireUntil = 0
+      state.waitCleanReleaseForDetent = false
       return
     }
     setLeft(true, strengthLevel: strengthLevel, pad: pad, state: &state)
@@ -474,6 +505,10 @@ final class PrimeHackAdaptiveTriggers {
       state.pressStart = nil
       state.wasFireActive = false
       state.waitForRightRelease = false
+      state.wasPastFirePoint = false
+      state.lastShotTime = nil
+      state.rapidFireUntil = 0
+      state.waitCleanReleaseForDetent = false
       return
     }
 
@@ -495,20 +530,46 @@ final class PrimeHackAdaptiveTriggers {
       }
     }
 
-    // Past the fire point (the emulator's button threshold is 0.5, just after the weapon snap at
-    // 0.45): the shot has fired and the button is held.
+    // Track shot pulls with hysteresis (0.50 fire threshold, 0.40 reset) so spamming R2 in quick
+    // succession automatically drops the mechanical click wall without false-triggering on jitter.
+    if !state.wasPastFirePoint && right.value > 0.50 {
+      state.wasPastFirePoint = true
+      if let prev = state.lastShotTime, (now - prev) <= Self.rapidFireInterval {
+        state.rapidFireUntil = now + Self.rapidFireHold
+        state.waitCleanReleaseForDetent = true
+      } else if now < state.rapidFireUntil {
+        state.rapidFireUntil = now + Self.rapidFireHold
+        state.waitCleanReleaseForDetent = true
+      }
+      state.lastShotTime = now
+    } else if state.wasPastFirePoint && right.value < 0.40 {
+      state.wasPastFirePoint = false
+    }
+
+    // Never re-engage the weapon detent underneath a partially-pressed finger after rapid fire ends.
+    if state.waitCleanReleaseForDetent && now >= state.rapidFireUntil && right.value < 0.15 {
+      state.waitCleanReleaseForDetent = false
+    }
+
+    let suppressClick = (fireMode == 1) ||
+      (fireMode == 0 && (now < state.rapidFireUntil || state.waitCleanReleaseForDetent))
+    let baseIdleMode: RightMode = suppressClick
+      ? .off
+      : (fireMode == 2 ? .classicReady(beamFeel, strengthLevel) : .softReady(beamFeel, strengthLevel))
+
+    // Past the fire point (the emulator's button threshold is 0.5, just after the weapon snap):
+    // the shot has fired and the button is held.
     if right.value > 0.5 {
       if !hasChargeBeam {
         state.pressStart = nil
-        apply(.ready(beamFeel, strengthLevel), to: right, state: &state)
+        apply(baseIdleMode, to: right, state: &state)
         return
       }
       let start = state.pressStart ?? now
       state.pressStart = start
       let held = now - start
       if held < Self.chargeDelay {
-        // Keep the weapon mode while the click happens.
-        apply(.ready(beamFeel, strengthLevel), to: right, state: &state)
+        apply(baseIdleMode, to: right, state: &state)
       } else if held < Self.chargeFull {
         let level = max(1, min(10, Int(((held - Self.chargeDelay) / (Self.chargeFull - Self.chargeDelay)) * 10) + 1))
         apply(.charging(level, beamFeel, strengthLevel), to: right, state: &state)
@@ -517,7 +578,7 @@ final class PrimeHackAdaptiveTriggers {
       }
     } else {
       state.pressStart = nil
-      apply(.ready(beamFeel, strengthLevel), to: right, state: &state)
+      apply(baseIdleMode, to: right, state: &state)
     }
   }
 
@@ -544,9 +605,22 @@ final class PrimeHackAdaptiveTriggers {
     switch mode {
     case .off:
       trigger.setModeOff()
-    case .ready(let feel, let strengthLevel):
+    case .softReady(let feel, let strengthLevel):
       let scale = Self.triggerStrengthScale(level: strengthLevel)
-      // A short, firm wall that gives way with a click just before the 0.5 fire point, tuned per beam.
+      // Gentle, short-travel tactile detent for single shots (goes slack automatically during rapid fire).
+      let (startPos, endPos, baseStrength): (Float, Float, Float)
+      switch feel {
+      case .power:     (startPos, endPos, baseStrength) = (0.30, 0.43, 0.30)
+      case .heavy:     (startPos, endPos, baseStrength) = (0.28, 0.44, 0.38)
+      case .electric:  (startPos, endPos, baseStrength) = (0.31, 0.43, 0.26)
+      case .searing:   (startPos, endPos, baseStrength) = (0.29, 0.43, 0.34)
+      case .hypermode: (startPos, endPos, baseStrength) = (0.29, 0.43, 0.38)
+      }
+      trigger.setModeWeaponWithStartPosition(startPos, endPosition: endPos,
+                                             resistiveStrength: Self.clamp01(baseStrength * scale))
+    case .classicReady(let feel, let strengthLevel):
+      let scale = Self.triggerStrengthScale(level: strengthLevel)
+      // Classic firm wall that gives way with a click just before the 0.5 fire point, tuned per beam.
       let (startPos, endPos, baseStrength): (Float, Float, Float)
       switch feel {
       case .power:     (startPos, endPos, baseStrength) = (0.25, 0.45, 0.60)
