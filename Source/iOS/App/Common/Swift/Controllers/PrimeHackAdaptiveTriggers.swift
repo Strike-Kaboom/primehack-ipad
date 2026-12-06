@@ -11,8 +11,9 @@ import UIKit
 ///
 /// - R2 (fire): gentle single-shot detent that goes slack during rapid fire, and builds a vibration
 ///   while holding a Charge Beam (~1 s). Goes slack in Scan Visor and Morph Ball.
-/// - L2 (lock-on / scan): very light, late-engaging cushion during gameplay (slack in Morph Ball),
-///   plus a brief cannon-recoil pulse when releasing a charged shot.
+/// - L2 (lock-on / scan): ultra-light 1-zone feather whisper at the 0.40–0.50 lock-on point with
+///   zero resistance while held down (slack in Morph Ball), plus a physical mechanical click (when
+///   unheld) or recoil vibration kick (when held) whenever releasing a Charge Beam shot.
 /// - Lightbar: softly tints to match the active visor or Morph Ball (dimmed for dark-cabin comfort)
 ///   and restores the original colour in menus, when paused, or when exiting.
 ///
@@ -26,6 +27,7 @@ final class PrimeHackAdaptiveTriggers {
   static let enabledDefaultsKey = "primehack_adaptive_triggers"
   static let triggerStrengthDefaultsKey = "primehack_adaptive_trigger_strength"
   static let fireTriggerModeDefaultsKey = "primehack_r2_fire_mode"
+  static let lockOnTriggerModeDefaultsKey = "primehack_l2_lockon_mode"
   static let lightbarDefaultsKey = "primehack_dualsense_lightbar"
   static let lightbarBrightnessDefaultsKey = "primehack_lightbar_brightness"
   static let rumbleStrengthDefaultsKey = "primehack_rumble_strength"
@@ -64,6 +66,19 @@ final class PrimeHackAdaptiveTriggers {
 
   nonisolated static func setFireTriggerMode(_ mode: Int, in defaults: UserDefaults = .standard) {
     defaults.set(min(max(mode, 0), 2), forKey: fireTriggerModeDefaultsKey)
+    NotificationCenter.default.post(name: settingsChangedNotification, object: nil)
+  }
+
+  /// 0 = Feather Whisper (ultra-light 1-zone hint at lock-on point, zero hold resistance, default),
+  /// 1 = Charge Click Only (zero L2 pull resistance; only clicks/kicks on Charge Shots),
+  /// 2 = Soft Cushion (gentle late-engaging continuous cushion).
+  nonisolated static func lockOnTriggerMode(in defaults: UserDefaults = .standard) -> Int {
+    guard let raw = defaults.object(forKey: lockOnTriggerModeDefaultsKey) as? Int else { return 0 }
+    return min(max(raw, 0), 2)
+  }
+
+  nonisolated static func setLockOnTriggerMode(_ mode: Int, in defaults: UserDefaults = .standard) {
+    defaults.set(min(max(mode, 0), 2), forKey: lockOnTriggerModeDefaultsKey)
     NotificationCenter.default.post(name: settingsChangedNotification, object: nil)
   }
 
@@ -135,13 +150,18 @@ final class PrimeHackAdaptiveTriggers {
     case charged(BeamFeel, Int)
   }
 
-  /// The trigger setup last written to L2 (gentle lock-on cushion + Charge Shot recoil kick).
+  /// The trigger setup last written to L2 (ultra-light lock-on whisper + Charge Shot click/recoil).
   private enum LeftMode: Equatable {
     case off
-    case softLockOn(Int)
-    /// (beam, strengthLevel, powerTier 1...3)
-    case recoilKick(BeamFeel, Int, Int)
-    case recoilTail(BeamFeel, Int)
+    /// Single-zone (40%..50%) micro-whisper; 0.0 from 50%..100% so holding L2 has zero pushback.
+    case featherWhisper(Int)
+    /// Late-engaging gentle continuous cushion (optional mode 2).
+    case softCushion(Int)
+    /// Full-speed servo snap to 0.0 when L2 is NOT held down, producing a crisp mechanical click!
+    case unheldClickSnap(Int, Int)
+    /// Trigger vibration kick + settling tail when L2 IS held down during a Charge Shot.
+    case heldRecoilKick(BeamFeel, Int, Int)
+    case heldRecoilTail(BeamFeel, Int)
   }
 
   private struct LightTint: Equatable {
@@ -158,6 +178,8 @@ final class PrimeHackAdaptiveTriggers {
     var comboFiredThisCharge = false
     var wasComboMissilePressed = false
     var leftRecoilStart: CFTimeInterval?
+    var leftRecoilWasHeld = false
+    var leftRecoilConvertedToClick = false
     var leftRecoilPower: Int = 3
     var leftRecoilFeel: BeamFeel = .power
     /// True after entering active gameplay while R2 was already depressed (e.g. unpausing/unmorphing),
@@ -190,10 +212,14 @@ final class PrimeHackAdaptiveTriggers {
   private static let rapidFireInterval: CFTimeInterval = 0.65
   /// How long R2 stays slack after each rapid-fire tap before re-arming a soft detent at rest.
   private static let rapidFireHold: CFTimeInterval = 0.85
-  /// Initial sharp L2 recoil flick duration when a Charge Beam shot leaves the cannon.
+  /// Initial sharp L2 recoil flick duration when L2 is held down as a Charge Beam shot fires.
   private static let leftRecoilKickDuration: CFTimeInterval = 0.09
-  /// Total L2 recoil duration (kick + brief settling tail) before returning to gentle lock-on cushion.
+  /// Total held L2 recoil duration (kick + brief settling tail).
   private static let leftRecoilTotalDuration: CFTimeInterval = 0.20
+  /// Forward servo-snap window when L2 is NOT held down (drives carriage 1.0 -> 0.0 for a crisp click).
+  private static let leftUnheldClickSnapDuration: CFTimeInterval = 0.085
+  /// Total unheld click cycle (forward snap + clean 0.0 -> 1.0 retract) before returning to baseline.
+  private static let leftUnheldClickTotalDuration: CFTimeInterval = 0.175
 
   private init() {}
 
@@ -408,6 +434,7 @@ final class PrimeHackAdaptiveTriggers {
     let beamKind = PrimeHackBridge.activeBeamKind()
     let triggerStrength = Self.triggerStrengthLevel()
     let fireMode = Self.fireTriggerMode()
+    let lockOnMode = Self.lockOnTriggerMode()
     let brightnessLevel = Self.lightbarBrightnessLevel()
     let beamFeel = Self.beamFeelFor(beamKind: beamKind, inHypermode: inHypermode)
 
@@ -440,6 +467,7 @@ final class PrimeHackAdaptiveTriggers {
                      beamFeel: beamFeel,
                      strengthLevel: triggerStrength,
                      fireMode: fireMode,
+                     lockOnMode: lockOnMode,
                      now: now)
       updateLightbar(controller, state: &state, tint: isPlayer1 ? lightTint : nil)
       updateHapticCues(controller,
@@ -498,6 +526,18 @@ final class PrimeHackAdaptiveTriggers {
     #endif
   }
 
+  private static func baselineLeftMode(lockOnMode: Int, strengthLevel: Int) -> LeftMode {
+    switch lockOnMode {
+    case 1:
+      return .off
+    case 2:
+      return .softCushion(strengthLevel)
+    default:
+      // On Light (0), even Feather Whisper drops to completely off so L2 has zero pull resistance.
+      return strengthLevel == 0 ? .off : .featherWhisper(strengthLevel)
+    }
+  }
+
   private func updateTriggers(_ controller: GCController,
                               pad: GCDualSenseGamepad,
                               state: inout PadState,
@@ -509,6 +549,7 @@ final class PrimeHackAdaptiveTriggers {
                               beamFeel: BeamFeel,
                               strengthLevel: Int,
                               fireMode: Int,
+                              lockOnMode: Int,
                               now: CFTimeInterval) {
     guard active else {
       apply(.off, to: pad.rightTrigger, state: &state)
@@ -517,6 +558,8 @@ final class PrimeHackAdaptiveTriggers {
       state.comboFiredThisCharge = false
       state.wasComboMissilePressed = false
       state.leftRecoilStart = nil
+      state.leftRecoilWasHeld = false
+      state.leftRecoilConvertedToClick = false
       state.wasFireActive = false
       state.waitForRightRelease = false
       state.wasPastFirePoint = false
@@ -526,14 +569,18 @@ final class PrimeHackAdaptiveTriggers {
       return
     }
 
-    // In Scan Visor, R2 does not fire or charge: keep it slack while L2 gives its gentle scan cushion.
+    let baseLeftMode = Self.baselineLeftMode(lockOnMode: lockOnMode, strengthLevel: strengthLevel)
+
+    // In Scan Visor, R2 does not fire or charge: keep it slack while L2 uses its ultra-light scan feel.
     if scanVisor {
       apply(.off, to: pad.rightTrigger, state: &state)
-      applyLeft(.softLockOn(strengthLevel), to: pad.leftTrigger, state: &state)
+      applyLeft(baseLeftMode, to: pad.leftTrigger, state: &state)
       state.pressStart = nil
       state.comboFiredThisCharge = false
       state.wasComboMissilePressed = false
       state.leftRecoilStart = nil
+      state.leftRecoilWasHeld = false
+      state.leftRecoilConvertedToClick = false
       state.wasFireActive = false
       state.waitForRightRelease = false
       state.wasPastFirePoint = false
@@ -556,7 +603,7 @@ final class PrimeHackAdaptiveTriggers {
         state.waitForRightRelease = false
       } else {
         apply(.off, to: right, state: &state)
-        applyLeft(.softLockOn(strengthLevel), to: pad.leftTrigger, state: &state)
+        applyLeft(baseLeftMode, to: pad.leftTrigger, state: &state)
         state.pressStart = nil
         state.comboFiredThisCharge = false
         state.wasComboMissilePressed = false
@@ -603,15 +650,21 @@ final class PrimeHackAdaptiveTriggers {
         let start = state.pressStart ?? now
         state.pressStart = start
         let held = now - start
-        // Super Missile / Charge Combo launch while holding a charged beam: kick L2 immediately on launch.
+        // Super Missile / Charge Combo launch while holding a charged beam: click/kick L2 immediately.
         let missileDown = pad.buttonY.isPressed
         if missileDown && !state.wasComboMissilePressed && held >= 0.90 && !missileEmpty && !state.comboFiredThisCharge {
           state.comboFiredThisCharge = true
+          let l2Held = pad.leftTrigger.value > 0.35
           state.leftRecoilStart = now
+          state.leftRecoilWasHeld = l2Held
+          state.leftRecoilConvertedToClick = false
           state.leftRecoilPower = 3
           state.leftRecoilFeel = beamFeel
           if cuesEnabled {
-            playCueTransient(on: controller, state: &state, baseIntensity: 0.48, sharpness: 0.60)
+            playCueTransient(on: controller,
+                             state: &state,
+                             baseIntensity: l2Held ? 0.50 : 0.78,
+                             sharpness: l2Held ? 0.60 : 0.95)
           }
         }
         state.wasComboMissilePressed = missileDown
@@ -626,8 +679,8 @@ final class PrimeHackAdaptiveTriggers {
         }
       }
     } else {
-      // Releasing R2 after building a Charge Beam shot fires the charged blast: pulse L2 with a
-      // crisp cannon-recoil kick so both hands feel the blast leave the Arm Cannon.
+      // Releasing R2 after building a Charge Beam shot fires the charged blast: physically click L2
+      // when L2 is unheld (servo snap 1.0 -> 0.0 -> 1.0), or pulse L2 vibration when L2 is held.
       if let start = state.pressStart, hasChargeBeam, !state.comboFiredThisCharge {
         let held = now - start
         if held >= Self.minChargedShotHold {
@@ -635,15 +688,21 @@ final class PrimeHackAdaptiveTriggers {
           if held >= Self.chargeFull {
             (power, cueScale) = (3, 1.0)
           } else if held >= 0.75 {
-            (power, cueScale) = (2, 0.80)
+            (power, cueScale) = (2, 0.85)
           } else {
-            (power, cueScale) = (1, 0.65)
+            (power, cueScale) = (1, 0.72)
           }
+          let l2Held = pad.leftTrigger.value > 0.35
           state.leftRecoilStart = now
+          state.leftRecoilWasHeld = l2Held
+          state.leftRecoilConvertedToClick = false
           state.leftRecoilPower = power
           state.leftRecoilFeel = beamFeel
           if cuesEnabled {
-            playCueTransient(on: controller, state: &state, baseIntensity: 0.38 * cueScale, sharpness: 0.65)
+            playCueTransient(on: controller,
+                             state: &state,
+                             baseIntensity: (l2Held ? 0.42 : 0.74) * cueScale,
+                             sharpness: l2Held ? 0.65 : 0.94)
           }
         }
       }
@@ -653,19 +712,54 @@ final class PrimeHackAdaptiveTriggers {
       apply(baseIdleMode, to: right, state: &state)
     }
 
+    let leftValue = pad.leftTrigger.value
     let leftMode: LeftMode
     if let recoilStart = state.leftRecoilStart {
-      let elapsed = now - recoilStart
-      if elapsed < Self.leftRecoilKickDuration {
-        leftMode = .recoilKick(state.leftRecoilFeel, strengthLevel, state.leftRecoilPower)
-      } else if elapsed < Self.leftRecoilTotalDuration {
-        leftMode = .recoilTail(state.leftRecoilFeel, strengthLevel)
-      } else {
-        state.leftRecoilStart = nil
-        leftMode = .softLockOn(strengthLevel)
+      var elapsed = now - recoilStart
+      // Smoothly cross-over if the player presses or releases L2 mid-recoil:
+      // - Pressing L2 during an unheld snap immediately yields to held vibration (never blocks lock-on).
+      // - Releasing L2 early during a held kick restarts as a crisp physical unheld click snap.
+      if !state.leftRecoilWasHeld && leftValue > 0.18 {
+        state.leftRecoilWasHeld = true
+      } else if state.leftRecoilWasHeld && !state.leftRecoilConvertedToClick
+                  && leftValue <= 0.10 && elapsed < Self.leftRecoilKickDuration {
+        state.leftRecoilWasHeld = false
+        state.leftRecoilConvertedToClick = true
+        state.leftRecoilStart = now
+        elapsed = 0
       }
+
+      if state.leftRecoilWasHeld {
+        if elapsed < Self.leftRecoilKickDuration {
+          leftMode = .heldRecoilKick(state.leftRecoilFeel, strengthLevel, state.leftRecoilPower)
+        } else if elapsed < Self.leftRecoilTotalDuration {
+          leftMode = .heldRecoilTail(state.leftRecoilFeel, strengthLevel)
+        } else {
+          state.leftRecoilStart = nil
+          state.leftRecoilConvertedToClick = false
+          leftMode = baseLeftMode
+        }
+      } else {
+        if elapsed < Self.leftUnheldClickSnapDuration {
+          leftMode = .unheldClickSnap(strengthLevel, state.leftRecoilPower)
+        } else if elapsed < Self.leftUnheldClickTotalDuration {
+          leftMode = .off
+        } else {
+          state.leftRecoilStart = nil
+          state.leftRecoilConvertedToClick = false
+          leftMode = baseLeftMode
+        }
+      }
+    } else if hasChargeBeam,
+              right.value > 0.5,
+              let start = state.pressStart,
+              (now - start) >= Self.chargeDelay,
+              leftValue <= 0.08 {
+      // Quietly pre-park L2's worm-gear carriage at 1.0 while R2's charge rumble is active so
+      // releasing R2 gets a full 100%-stroke (1.0 -> 0.0) mechanical click on L2.
+      leftMode = .off
     } else {
-      leftMode = .softLockOn(strengthLevel)
+      leftMode = baseLeftMode
     }
     applyLeft(leftMode, to: pad.leftTrigger, state: &state)
   }
@@ -755,12 +849,29 @@ final class PrimeHackAdaptiveTriggers {
     switch mode {
     case .off:
       trigger.setModeOff()
-    case .softLockOn(let strengthLevel):
+    case .featherWhisper(let strengthLevel):
+      if #available(iOS 15.4, tvOS 15.4, *) {
+        // Single 1-zone (40%..50%) feather whisper right at the lock-on engagement point;
+        // 0.0 from 0%..40% AND 0.0 from 50%..100% so holding L2 down has zero pushback or fatigue.
+        let s: Float = (strengthLevel >= 2) ? 0.11 : 0.08
+        let strengths = GCDualSenseAdaptiveTrigger.PositionalResistiveStrengths(
+          values: (0.0, 0.0, 0.0, 0.0, s, 0.0, 0.0, 0.0, 0.0, 0.0)
+        )
+        trigger.setModeFeedback(resistiveStrengths: strengths)
+      } else {
+        trigger.setModeOff()
+      }
+    case .softCushion(let strengthLevel):
       let scale = Self.triggerStrengthScale(level: strengthLevel)
-      // Late-engaging, ultra-light cushion (first 35% travel completely free, lowest DualSense
-      // force step beyond that) so holding L2 lock-on never fatigues your finger.
-      trigger.setModeFeedbackWithStartPosition(0.35, resistiveStrength: Self.clamp01(0.12 * scale))
-    case .recoilKick(let feel, let strengthLevel, let powerTier):
+      trigger.setModeFeedbackWithStartPosition(0.45, resistiveStrength: Self.clamp01(0.10 * scale))
+    case .unheldClickSnap(let strengthLevel, let powerTier):
+      // Driving ModeFeedback at startPosition 0.0 immediately spins the L2 worm-gear servo across
+      // the full track into the 0.0 front stop even while L2 is untouched, creating a crisp click.
+      let levelScale: Float = (strengthLevel == 0) ? 0.85 : 1.0
+      let powerScale: Float = (powerTier >= 3) ? 1.0 : (powerTier == 2 ? 0.92 : 0.82)
+      trigger.setModeFeedbackWithStartPosition(0.0,
+                                               resistiveStrength: Self.clamp01(levelScale * powerScale))
+    case .heldRecoilKick(let feel, let strengthLevel, let powerTier):
       let scale = Self.triggerStrengthScale(level: strengthLevel)
       let powerScale: Float = (powerTier >= 3) ? 1.0 : (powerTier == 2 ? 0.82 : 0.65)
       let (amp, freq): (Float, Float)
@@ -774,7 +885,7 @@ final class PrimeHackAdaptiveTriggers {
       trigger.setModeVibrationWithStartPosition(0.0,
                                                 amplitude: Self.clamp01(amp * powerScale * scale),
                                                 frequency: freq)
-    case .recoilTail(_, let strengthLevel):
+    case .heldRecoilTail(_, let strengthLevel):
       let scale = Self.triggerStrengthScale(level: strengthLevel)
       trigger.setModeVibrationWithStartPosition(0.0,
                                                 amplitude: Self.clamp01(0.28 * scale),

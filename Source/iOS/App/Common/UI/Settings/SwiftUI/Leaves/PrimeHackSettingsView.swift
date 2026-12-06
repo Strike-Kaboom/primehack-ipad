@@ -132,6 +132,7 @@ struct PrimeHackSettingsState: Equatable {
   var controllerOnly = true
   var adaptiveTriggers = true
   var fireTriggerMode = 0
+  var lockOnTriggerMode = 0
   var triggerStrength = 1
   var dualSenseLightbar = true
   var lightbarBrightness = 1
@@ -219,6 +220,11 @@ struct PrimeHackSettingsState: Equatable {
     (L("Charge Rumble Only"), 1),
     (L("Classic Click"), 2),
   ]
+  static let lockOnTriggerModeOptions: [(String, Int)] = [
+    (L("Feather Whisper"), 0),
+    (L("Charge Click Only"), 1),
+    (L("Soft Cushion"), 2),
+  ]
   static let lightbarBrightnessOptions: [(String, Int)] = [
     (L("Subtle"), 0),
     (L("Medium"), 1),
@@ -256,6 +262,7 @@ enum PrimeHackSettingsChange: Equatable {
   case controllerOnly(Bool)
   case adaptiveTriggers(Bool)
   case fireTriggerMode(Int)
+  case lockOnTriggerMode(Int)
   case triggerStrength(Int)
   case dualSenseLightbar(Bool)
   case lightbarBrightness(Int)
@@ -328,7 +335,7 @@ enum PrimeHackSettingsModelBuilder {
                          L("Your game controller is always Player 1, in every game, and the on-screen controls are never used. Takes effect when a game starts or a controller connects."),
                          defaultValue: true, set: { apply(.controllerOnly($0)) }),
       SettingsRow.toggle("primehack-adaptive-triggers", L("Adaptive Triggers (DualSense)"), s.adaptiveTriggers,
-                         L("R2 rumbles as a Charge Beam builds (with gentle single-shot feedback that goes slack during rapid fire); L2 has a soft lock-on cushion and kicks with a brief recoil pulse whenever you fire a Charge Beam shot. Never active in menus."),
+                         L("R2 rumbles as a Charge Beam builds (with gentle single-shot feedback that goes slack during rapid fire); L2 has an ultra-light lock-on feel with zero hold resistance and physically clicks (or kicks when held) whenever you fire a Charge Beam shot. Never active in menus."),
                          defaultValue: true, set: { apply(.adaptiveTriggers($0)) }),
       SettingsRow.picker("primehack-r2-fire-mode", L("Fire Trigger Feel (R2)"),
                          PrimeHackSettingsState.fireTriggerModeOptions, s.fireTriggerMode,
@@ -337,6 +344,13 @@ enum PrimeHackSettingsModelBuilder {
                          defaultValue: 0,
                          disabledReason: L("Enable Adaptive Triggers (DualSense) first."),
                          set: { apply(.fireTriggerMode($0)) }),
+      SettingsRow.picker("primehack-l2-lockon-mode", L("Lock-On Trigger Feel (L2)"),
+                         PrimeHackSettingsState.lockOnTriggerModeOptions, s.lockOnTriggerMode,
+                         L("Feather Whisper adds a barely-there hint at the lock-on point with zero resistance while held down; Charge Click Only keeps L2 completely free until a Charge Shot clicks it; Soft Cushion keeps a gentle continuous cushion."),
+                         enabled: s.adaptiveTriggers,
+                         defaultValue: 0,
+                         disabledReason: L("Enable Adaptive Triggers (DualSense) first."),
+                         set: { apply(.lockOnTriggerMode($0)) }),
       SettingsRow.picker("primehack-trigger-strength", L("Trigger Strength"),
                          PrimeHackSettingsState.triggerStrengthOptions, s.triggerStrength,
                          L("How firm the DualSense adaptive trigger resistance and charge vibration feel."),
@@ -708,6 +722,7 @@ struct PrimeHackSettingsView: View {
     s.controllerOnly = ControllerManager.controllerOnly()
     s.adaptiveTriggers = PrimeHackAdaptiveTriggers.isEnabled()
     s.fireTriggerMode = PrimeHackAdaptiveTriggers.fireTriggerMode()
+    s.lockOnTriggerMode = PrimeHackAdaptiveTriggers.lockOnTriggerMode()
     s.triggerStrength = PrimeHackAdaptiveTriggers.triggerStrengthLevel()
     s.dualSenseLightbar = PrimeHackAdaptiveTriggers.isLightbarEnabled()
     s.lightbarBrightness = PrimeHackAdaptiveTriggers.lightbarBrightnessLevel()
@@ -770,6 +785,7 @@ struct PrimeHackSettingsView: View {
     case .controllerOnly(let v): state.controllerOnly = v; ControllerManager.setControllerOnly(v)
     case .adaptiveTriggers(let v): state.adaptiveTriggers = v; PrimeHackAdaptiveTriggers.setEnabled(v)
     case .fireTriggerMode(let v): state.fireTriggerMode = v; PrimeHackAdaptiveTriggers.setFireTriggerMode(v)
+    case .lockOnTriggerMode(let v): state.lockOnTriggerMode = v; PrimeHackAdaptiveTriggers.setLockOnTriggerMode(v)
     case .triggerStrength(let v): state.triggerStrength = v; PrimeHackAdaptiveTriggers.setTriggerStrengthLevel(v)
     case .dualSenseLightbar(let v): state.dualSenseLightbar = v; PrimeHackAdaptiveTriggers.setLightbarEnabled(v)
     case .lightbarBrightness(let v): state.lightbarBrightness = v; PrimeHackAdaptiveTriggers.setLightbarBrightnessLevel(v)

@@ -1659,6 +1659,7 @@ static NSString* BaseLayerKeyName(const Config::Location& location)
     @"primehack_controller_only",
     @"primehack_adaptive_triggers",
     @"primehack_r2_fire_mode",
+    @"primehack_l2_lockon_mode",
     @"primehack_adaptive_trigger_strength",
     @"primehack_dualsense_lightbar",
     @"primehack_lightbar_brightness",
