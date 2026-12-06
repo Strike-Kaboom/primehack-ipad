@@ -328,7 +328,7 @@ enum PrimeHackSettingsModelBuilder {
                          L("Your game controller is always Player 1, in every game, and the on-screen controls are never used. Takes effect when a game starts or a controller connects."),
                          defaultValue: true, set: { apply(.controllerOnly($0)) }),
       SettingsRow.toggle("primehack-adaptive-triggers", L("Adaptive Triggers (DualSense)"), s.adaptiveTriggers,
-                         L("R2 rumbles as a Charge Beam builds (with gentle single-shot feedback that goes slack during rapid fire); L2 pushes back lightly for lock-on. Only in the Metroid Prime games, never in menus."),
+                         L("R2 rumbles as a Charge Beam builds (with gentle single-shot feedback that goes slack during rapid fire); L2 has a soft lock-on cushion and kicks with a brief recoil pulse whenever you fire a Charge Beam shot. Never active in menus."),
                          defaultValue: true, set: { apply(.adaptiveTriggers($0)) }),
       SettingsRow.picker("primehack-r2-fire-mode", L("Fire Trigger Feel (R2)"),
                          PrimeHackSettingsState.fireTriggerModeOptions, s.fireTriggerMode,

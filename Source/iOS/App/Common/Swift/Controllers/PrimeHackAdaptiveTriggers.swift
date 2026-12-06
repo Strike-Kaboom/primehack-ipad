@@ -9,10 +9,10 @@ import UIKit
 /// PrimeHack for iPad: DualSense adaptive triggers and visor/morph-ball lightbar sync in the
 /// Metroid Prime games.
 ///
-/// - R2 (fire): a gun-trigger "click" on each shot. Held, it builds a vibration like the charge beam
-///   powering up, then holds a steady hum once a charge would be full (~1 s, the games' charge time).
-///   Goes slack in Scan Visor and Morph Ball.
-/// - L2 (lock-on / scan): light resistance during gameplay (slack in Morph Ball).
+/// - R2 (fire): gentle single-shot detent that goes slack during rapid fire, and builds a vibration
+///   while holding a Charge Beam (~1 s). Goes slack in Scan Visor and Morph Ball.
+/// - L2 (lock-on / scan): very light, late-engaging cushion during gameplay (slack in Morph Ball),
+///   plus a brief cannon-recoil pulse when releasing a charged shot.
 /// - Lightbar: softly tints to match the active visor or Morph Ball (dimmed for dark-cabin comfort)
 ///   and restores the original colour in menus, when paused, or when exiting.
 ///
@@ -125,7 +125,7 @@ final class PrimeHackAdaptiveTriggers {
     case hypermode // MP3 Hypermode
   }
 
-  /// The trigger setup last written to a controller, so a mode is only sent when it changes.
+  /// The trigger setup last written to R2, so a mode is only sent when it changes.
   private enum RightMode: Equatable {
     case off
     case softReady(BeamFeel, Int)
@@ -133,6 +133,15 @@ final class PrimeHackAdaptiveTriggers {
     /// 1...10: how far the charge has built.
     case charging(Int, BeamFeel, Int)
     case charged(BeamFeel, Int)
+  }
+
+  /// The trigger setup last written to L2 (gentle lock-on cushion + Charge Shot recoil kick).
+  private enum LeftMode: Equatable {
+    case off
+    case softLockOn(Int)
+    /// (beam, strengthLevel, powerTier 1...3)
+    case recoilKick(BeamFeel, Int, Int)
+    case recoilTail(BeamFeel, Int)
   }
 
   private struct LightTint: Equatable {
@@ -144,9 +153,13 @@ final class PrimeHackAdaptiveTriggers {
   private struct PadState {
     // A newly connected pad may already have a trigger effect applied.
     var right: RightMode?
-    /// nil = unknown, -1 = off, 0..2 = on at triggerStrengthLevel.
-    var leftState: Int?
+    var left: LeftMode?
     var pressStart: CFTimeInterval?
+    var comboFiredThisCharge = false
+    var wasComboMissilePressed = false
+    var leftRecoilStart: CFTimeInterval?
+    var leftRecoilPower: Int = 3
+    var leftRecoilFeel: BeamFeel = .power
     /// True after entering active gameplay while R2 was already depressed (e.g. unpausing/unmorphing),
     /// suppressing a phantom click/charge until the player releases R2.
     var wasFireActive = false
@@ -169,12 +182,18 @@ final class PrimeHackAdaptiveTriggers {
 
   /// Seconds R2 must be held before the charge effect starts (a tap is just a shot).
   private static let chargeDelay: CFTimeInterval = 0.3
+  /// Minimum hold duration for releasing R2 to count as firing a charged shot (triggers L2 recoil kick).
+  private static let minChargedShotHold: CFTimeInterval = 0.45
   /// Seconds after which a charge counts as full.
   private static let chargeFull: CFTimeInterval = 1.1
   /// Max gap between two R2 pulls that counts as rapid-fire spamming.
   private static let rapidFireInterval: CFTimeInterval = 0.65
   /// How long R2 stays slack after each rapid-fire tap before re-arming a soft detent at rest.
   private static let rapidFireHold: CFTimeInterval = 0.85
+  /// Initial sharp L2 recoil flick duration when a Charge Beam shot leaves the cannon.
+  private static let leftRecoilKickDuration: CFTimeInterval = 0.09
+  /// Total L2 recoil duration (kick + brief settling tail) before returning to gentle lock-on cushion.
+  private static let leftRecoilTotalDuration: CFTimeInterval = 0.20
 
   private init() {}
 
@@ -410,11 +429,14 @@ final class PrimeHackAdaptiveTriggers {
       seen.insert(id)
       var state = states[id] ?? PadState()
       let isPlayer1 = (cachedPlayer1ID == id)
-      updateTriggers(pad,
+      updateTriggers(controller,
+                     pad: pad,
                      state: &state,
                      active: isPlayer1 && triggersActive,
                      scanVisor: scanVisor,
                      hasChargeBeam: hasChargeBeam,
+                     missileEmpty: missileEmpty,
+                     cuesEnabled: cuesEnabled,
                      beamFeel: beamFeel,
                      strengthLevel: triggerStrength,
                      fireMode: fireMode,
@@ -476,19 +498,25 @@ final class PrimeHackAdaptiveTriggers {
     #endif
   }
 
-  private func updateTriggers(_ pad: GCDualSenseGamepad,
+  private func updateTriggers(_ controller: GCController,
+                              pad: GCDualSenseGamepad,
                               state: inout PadState,
                               active: Bool,
                               scanVisor: Bool,
                               hasChargeBeam: Bool,
+                              missileEmpty: Bool,
+                              cuesEnabled: Bool,
                               beamFeel: BeamFeel,
                               strengthLevel: Int,
                               fireMode: Int,
                               now: CFTimeInterval) {
     guard active else {
       apply(.off, to: pad.rightTrigger, state: &state)
-      setLeft(false, strengthLevel: strengthLevel, pad: pad, state: &state)
+      applyLeft(.off, to: pad.leftTrigger, state: &state)
       state.pressStart = nil
+      state.comboFiredThisCharge = false
+      state.wasComboMissilePressed = false
+      state.leftRecoilStart = nil
       state.wasFireActive = false
       state.waitForRightRelease = false
       state.wasPastFirePoint = false
@@ -497,12 +525,15 @@ final class PrimeHackAdaptiveTriggers {
       state.waitCleanReleaseForDetent = false
       return
     }
-    setLeft(true, strengthLevel: strengthLevel, pad: pad, state: &state)
 
-    // In Scan Visor, R2 does not fire or charge: keep it slack while L2 still gives lock/scan feel.
+    // In Scan Visor, R2 does not fire or charge: keep it slack while L2 gives its gentle scan cushion.
     if scanVisor {
       apply(.off, to: pad.rightTrigger, state: &state)
+      applyLeft(.softLockOn(strengthLevel), to: pad.leftTrigger, state: &state)
       state.pressStart = nil
+      state.comboFiredThisCharge = false
+      state.wasComboMissilePressed = false
+      state.leftRecoilStart = nil
       state.wasFireActive = false
       state.waitForRightRelease = false
       state.wasPastFirePoint = false
@@ -525,7 +556,10 @@ final class PrimeHackAdaptiveTriggers {
         state.waitForRightRelease = false
       } else {
         apply(.off, to: right, state: &state)
+        applyLeft(.softLockOn(strengthLevel), to: pad.leftTrigger, state: &state)
         state.pressStart = nil
+        state.comboFiredThisCharge = false
+        state.wasComboMissilePressed = false
         return
       }
     }
@@ -562,24 +596,78 @@ final class PrimeHackAdaptiveTriggers {
     if right.value > 0.5 {
       if !hasChargeBeam {
         state.pressStart = nil
+        state.comboFiredThisCharge = false
+        state.wasComboMissilePressed = false
         apply(baseIdleMode, to: right, state: &state)
-        return
-      }
-      let start = state.pressStart ?? now
-      state.pressStart = start
-      let held = now - start
-      if held < Self.chargeDelay {
-        apply(baseIdleMode, to: right, state: &state)
-      } else if held < Self.chargeFull {
-        let level = max(1, min(10, Int(((held - Self.chargeDelay) / (Self.chargeFull - Self.chargeDelay)) * 10) + 1))
-        apply(.charging(level, beamFeel, strengthLevel), to: right, state: &state)
       } else {
-        apply(.charged(beamFeel, strengthLevel), to: right, state: &state)
+        let start = state.pressStart ?? now
+        state.pressStart = start
+        let held = now - start
+        // Super Missile / Charge Combo launch while holding a charged beam: kick L2 immediately on launch.
+        let missileDown = pad.buttonY.isPressed
+        if missileDown && !state.wasComboMissilePressed && held >= 0.90 && !missileEmpty && !state.comboFiredThisCharge {
+          state.comboFiredThisCharge = true
+          state.leftRecoilStart = now
+          state.leftRecoilPower = 3
+          state.leftRecoilFeel = beamFeel
+          if cuesEnabled {
+            playCueTransient(on: controller, state: &state, baseIntensity: 0.48, sharpness: 0.60)
+          }
+        }
+        state.wasComboMissilePressed = missileDown
+
+        if held < Self.chargeDelay {
+          apply(baseIdleMode, to: right, state: &state)
+        } else if held < Self.chargeFull {
+          let level = max(1, min(10, Int(((held - Self.chargeDelay) / (Self.chargeFull - Self.chargeDelay)) * 10) + 1))
+          apply(.charging(level, beamFeel, strengthLevel), to: right, state: &state)
+        } else {
+          apply(.charged(beamFeel, strengthLevel), to: right, state: &state)
+        }
       }
     } else {
+      // Releasing R2 after building a Charge Beam shot fires the charged blast: pulse L2 with a
+      // crisp cannon-recoil kick so both hands feel the blast leave the Arm Cannon.
+      if let start = state.pressStart, hasChargeBeam, !state.comboFiredThisCharge {
+        let held = now - start
+        if held >= Self.minChargedShotHold {
+          let (power, cueScale): (Int, Float)
+          if held >= Self.chargeFull {
+            (power, cueScale) = (3, 1.0)
+          } else if held >= 0.75 {
+            (power, cueScale) = (2, 0.80)
+          } else {
+            (power, cueScale) = (1, 0.65)
+          }
+          state.leftRecoilStart = now
+          state.leftRecoilPower = power
+          state.leftRecoilFeel = beamFeel
+          if cuesEnabled {
+            playCueTransient(on: controller, state: &state, baseIntensity: 0.38 * cueScale, sharpness: 0.65)
+          }
+        }
+      }
       state.pressStart = nil
+      state.comboFiredThisCharge = false
+      state.wasComboMissilePressed = false
       apply(baseIdleMode, to: right, state: &state)
     }
+
+    let leftMode: LeftMode
+    if let recoilStart = state.leftRecoilStart {
+      let elapsed = now - recoilStart
+      if elapsed < Self.leftRecoilKickDuration {
+        leftMode = .recoilKick(state.leftRecoilFeel, strengthLevel, state.leftRecoilPower)
+      } else if elapsed < Self.leftRecoilTotalDuration {
+        leftMode = .recoilTail(state.leftRecoilFeel, strengthLevel)
+      } else {
+        state.leftRecoilStart = nil
+        leftMode = .softLockOn(strengthLevel)
+      }
+    } else {
+      leftMode = .softLockOn(strengthLevel)
+    }
+    applyLeft(leftMode, to: pad.leftTrigger, state: &state)
   }
 
   private func updateLightbar(_ controller: GCController, state: inout PadState, tint: LightTint?) {
@@ -661,15 +749,36 @@ final class PrimeHackAdaptiveTriggers {
     }
   }
 
-  private func setLeft(_ on: Bool, strengthLevel: Int, pad: GCDualSenseGamepad, state: inout PadState) {
-    let desired = on ? strengthLevel : -1
-    guard desired != state.leftState else { return }
-    state.leftState = desired
-    if on {
+  private func applyLeft(_ mode: LeftMode, to trigger: GCDualSenseAdaptiveTrigger, state: inout PadState) {
+    guard mode != state.left else { return }
+    state.left = mode
+    switch mode {
+    case .off:
+      trigger.setModeOff()
+    case .softLockOn(let strengthLevel):
       let scale = Self.triggerStrengthScale(level: strengthLevel)
-      pad.leftTrigger.setModeFeedbackWithStartPosition(0.15, resistiveStrength: Self.clamp01(0.25 * scale))
-    } else {
-      pad.leftTrigger.setModeOff()
+      // Late-engaging, ultra-light cushion (first 35% travel completely free, lowest DualSense
+      // force step beyond that) so holding L2 lock-on never fatigues your finger.
+      trigger.setModeFeedbackWithStartPosition(0.35, resistiveStrength: Self.clamp01(0.12 * scale))
+    case .recoilKick(let feel, let strengthLevel, let powerTier):
+      let scale = Self.triggerStrengthScale(level: strengthLevel)
+      let powerScale: Float = (powerTier >= 3) ? 1.0 : (powerTier == 2 ? 0.82 : 0.65)
+      let (amp, freq): (Float, Float)
+      switch feel {
+      case .power:     (amp, freq) = (0.72, 0.34)
+      case .heavy:     (amp, freq) = (0.82, 0.22)
+      case .electric:  (amp, freq) = (0.70, 0.46)
+      case .searing:   (amp, freq) = (0.78, 0.38)
+      case .hypermode: (amp, freq) = (0.85, 0.42)
+      }
+      trigger.setModeVibrationWithStartPosition(0.0,
+                                                amplitude: Self.clamp01(amp * powerScale * scale),
+                                                frequency: freq)
+    case .recoilTail(_, let strengthLevel):
+      let scale = Self.triggerStrengthScale(level: strengthLevel)
+      trigger.setModeVibrationWithStartPosition(0.0,
+                                                amplitude: Self.clamp01(0.28 * scale),
+                                                frequency: 0.18)
     }
   }
 
