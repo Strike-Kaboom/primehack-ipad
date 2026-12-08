@@ -3,6 +3,7 @@
 
 #include "Common/HttpRequest.h"
 
+#include <algorithm>
 #include <chrono>
 #include <cstddef>
 #include <cstdlib>
@@ -168,6 +169,10 @@ HttpRequest::Impl::Impl(std::chrono::milliseconds timeout_ms, ProgressCallback c
   // signal handlers to avoid a possible and likely crash if a resolve times out.
   curl_easy_setopt(m_curl.get(), CURLOPT_NOSIGNAL, true);
   curl_easy_setopt(m_curl.get(), CURLOPT_CONNECTTIMEOUT_MS, static_cast<long>(timeout_ms.count()));
+  // Hard total request timeout so slow-drip airplane captive portals cannot stall indefinitely.
+  curl_easy_setopt(
+      m_curl.get(), CURLOPT_TIMEOUT_MS,
+      static_cast<long>(std::max<std::chrono::milliseconds::rep>(timeout_ms.count() * 3, 10000)));
   // Sadly CURLOPT_LOW_SPEED_TIME doesn't have a millisecond variant so we have to use seconds
   curl_easy_setopt(
       m_curl.get(), CURLOPT_LOW_SPEED_TIME,
@@ -395,11 +400,11 @@ HttpRequest::Response HttpRequest::Impl::Fetch(const std::string& url, Method me
     ERROR_LOG_FMT(COMMON, "Failed to {} {}: {}", type, url, m_error_string);
 
 #if defined(__APPLE__) && (TARGET_OS_IOS || TARGET_OS_TV)
-    // Fallback to CFNetwork on iOS/tvOS strictly for TLS/certificate trust failures where the
-    // system trust store can succeed. Never retry DNS/connect/timeout errors through synchronous
-    // CFReadStreamRead, which has no timeout and stalls up to 60s on offline or captive Wi-Fi.
-    if (res == CURLE_SSL_CONNECT_ERROR || res == CURLE_PEER_FAILED_VERIFICATION ||
-        res == CURLE_SSL_CACERT_BADFILE || res == CURLE_SSL_CERTPROBLEM)
+    // Fallback to CFNetwork on iOS/tvOS strictly when the bundled cacert.pem file is unavailable.
+    // Never retry captive-portal TLS interception (CURLE_SSL_CONNECT_ERROR /
+    // CURLE_PEER_FAILED_VERIFICATION) or DNS/connect errors through synchronous CFReadStreamRead,
+    // which has no timeout and stalls up to 60s on offline or captive airplane Wi-Fi.
+    if (res == CURLE_SSL_CACERT_BADFILE)
     {
       CFStringRef cf_url_str =
           CFStringCreateWithCString(kCFAllocatorDefault, url.c_str(), kCFStringEncodingUTF8);
@@ -472,11 +477,10 @@ HttpRequest::Response HttpRequest::Impl::Fetch(const std::string& url, Method me
             CFRelease(req);
           }
           CFRelease(cf_method);
+          CFRelease(cf_url);
         }
-        CFRelease(cf_url);
-      }
-      if (cf_url_str)
         CFRelease(cf_url_str);
+      }
     }
 #endif
     return {};

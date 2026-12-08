@@ -446,6 +446,15 @@ void Metal::Gfx::WaitForGPUIdle()
   }
 }
 
+void Metal::Gfx::WaitForGPUIdleForBackground()
+{
+  @autoreleasepool
+  {
+    g_state_tracker->FlushEncoders();
+    g_state_tracker->WaitForFlushedEncoders();
+  }
+}
+
 void Metal::Gfx::OnConfigChanged(u32 bits)
 {
   AbstractGfx::OnConfigChanged(bits);
@@ -651,12 +660,7 @@ bool Metal::Gfx::BindBackbuffer(const ClearColor& clear_color)
                                                               height:draw_tex.height
                                                            mipmapped:NO];
         desc.storageMode = MTLStorageModePrivate;
-#if defined(__IPHONE_OS_VERSION_MAX_ALLOWED) && __IPHONE_OS_VERSION_MAX_ALLOWED >= 140000
-        desc.usage =
-            MTLTextureUsageRenderTarget | MTLTextureUsageShaderRead | (MTLTextureUsage)(1 << 3);
-#else
         desc.usage = MTLTextureUsageRenderTarget | MTLTextureUsageShaderRead;
-#endif
         m_post_offscreen = MRCTransfer([g_device newTextureWithDescriptor:desc]);
         [m_post_offscreen setLabel:@"Dolphin Offscreen Color for PostProcess"];
       }
@@ -743,11 +747,7 @@ void Metal::Gfx::PresentBackbuffer()
                                                                     height:source.height
                                                                  mipmapped:NO];
               desc.storageMode = MTLStorageModePrivate;
-#if defined(__IPHONE_OS_VERSION_MAX_ALLOWED) && __IPHONE_OS_VERSION_MAX_ALLOWED >= 140000
-              desc.usage = MTLTextureUsageShaderRead | (MTLTextureUsage)(1 << 3);
-#else
               desc.usage = MTLTextureUsageShaderRead;
-#endif
               m_post_src = MRCTransfer([g_device newTextureWithDescriptor:desc]);
               [m_post_src setLabel:@"Dolphin Post Source Blit"];
             }

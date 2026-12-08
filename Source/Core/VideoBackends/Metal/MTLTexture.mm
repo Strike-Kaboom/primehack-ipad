@@ -185,8 +185,16 @@ void Metal::StagingTexture::Flush()
   {
     // Flush while we wait, since who knows how long we'll be sitting here
     g_state_tracker->FlushEncoders();
-    g_state_tracker->NotifyOfCPUGPUSync();
-    [m_wait_buffer waitUntilCompleted];
+    // If the app entered background, FlushEncoders() drops uncommitted command buffers rather
+    // than committing them. Only wait on buffers that were actually enqueued/committed so
+    // waitUntilCompleted never blocks forever on MTLCommandBufferStatusNotEnqueued.
+    const MTLCommandBufferStatus status = [m_wait_buffer status];
+    if (status == MTLCommandBufferStatusEnqueued || status == MTLCommandBufferStatusCommitted ||
+        status == MTLCommandBufferStatusScheduled)
+    {
+      g_state_tracker->NotifyOfCPUGPUSync();
+      [m_wait_buffer waitUntilCompleted];
+    }
   }
   m_wait_buffer = nullptr;
 }

@@ -193,8 +193,18 @@ void CoreAudioSound::CloseUnitLocked()
 
 bool CoreAudioSound::StartUnitLocked()
 {
-  if (!m_unit || m_unit_running.load())
-    return m_unit != nullptr;
+  if (!m_unit)
+    return false;
+  UInt32 is_running = 0;
+  UInt32 prop_size = sizeof(is_running);
+  if (AudioUnitGetProperty(m_unit, kAudioOutputUnitProperty_IsRunning, kAudioUnitScope_Global, 0,
+                           &is_running, &prop_size) == noErr &&
+      is_running != 0)
+  {
+    m_unit_running.store(true);
+    return true;
+  }
+  m_unit_running.store(false);
   const OSStatus err = AudioOutputUnitStart(m_unit);
   if (err != noErr)
   {
@@ -268,8 +278,8 @@ void CoreAudioSound::RegisterObservers()
                 [session setActive:YES error:nil];
                 if (!self_ptr->m_unit)
                   self_ptr->OpenUnitLocked();
-                if (self_ptr->m_should_run.load())
-                  self_ptr->StartUnitLocked();
+                if (self_ptr->m_should_run.load() && !self_ptr->StartUnitLocked())
+                  self_ptr->RebuildLocked();
               }];
 
   m_route_token = [center
@@ -282,20 +292,32 @@ void CoreAudioSound::RegisterObservers()
                 if (!guard->alive)
                   return;
                 // RemoteIO follows the route by itself; only a change in how many channels the
-                // route can carry needs a new unit. If the unit had failed to start earlier
-                // (e.g. inactive session during wake), recover on route change too.
+                // route can carry needs a new unit. Also query live unit state in case iOS
+                // stopped RemoteIO underneath during a route change without notifying us.
                 if (self_ptr->SurroundIntended() != self_ptr->m_surround_intended.load())
                 {
                   self_ptr->RebuildLocked();
                 }
-                else if (self_ptr->m_should_run.load() && !self_ptr->m_unit_running.load())
+                else if (self_ptr->m_should_run.load())
                 {
-                  if ([session setActive:YES error:nil])
+                  UInt32 is_running = 0;
+                  UInt32 prop_size = sizeof(is_running);
+                  const bool actually_running =
+                      self_ptr->m_unit != nullptr &&
+                      AudioUnitGetProperty(self_ptr->m_unit, kAudioOutputUnitProperty_IsRunning,
+                                           kAudioUnitScope_Global, 0, &is_running,
+                                           &prop_size) == noErr &&
+                      is_running != 0;
+                  if (!actually_running)
                   {
-                    if ((!self_ptr->m_unit && !self_ptr->OpenUnitLocked()) ||
-                        !self_ptr->StartUnitLocked())
+                    self_ptr->m_unit_running.store(false);
+                    if ([session setActive:YES error:nil])
                     {
-                      self_ptr->RebuildLocked();
+                      if ((!self_ptr->m_unit && !self_ptr->OpenUnitLocked()) ||
+                          !self_ptr->StartUnitLocked())
+                      {
+                        self_ptr->RebuildLocked();
+                      }
                     }
                   }
                 }

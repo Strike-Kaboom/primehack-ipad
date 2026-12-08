@@ -84,6 +84,10 @@ public:
   // Should NOT do any modifying of the game!!!
   virtual bool init_mod(Game game, Region region) = 0;
   virtual void on_state_change(ModState old_state) = 0;
+  // Invoked around savestate stash/restore only for mods that mutate guest RAM outside
+  // code_changes (e.g., Noclip's collision mask), avoiding DualSense blink and config churn.
+  virtual void on_savestate_stash() {}
+  virtual void on_savestate_restore() {}
   virtual void on_reset() {}
   virtual std::string_view mod_name() const = 0;
 

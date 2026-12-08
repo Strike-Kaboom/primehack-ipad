@@ -518,7 +518,20 @@ void Metal::StateTracker::FlushEncoders()
 
 void Metal::StateTracker::WaitForFlushedEncoders()
 {
-  [m_last_render_cmdbuf waitUntilCompleted];
+  if (!m_last_render_cmdbuf)
+    return;
+  const MTLCommandBufferStatus status = [m_last_render_cmdbuf status];
+  if (status == MTLCommandBufferStatusEnqueued || status == MTLCommandBufferStatusCommitted ||
+      status == MTLCommandBufferStatusScheduled)
+  {
+    [m_last_render_cmdbuf waitUntilCompleted];
+  }
+}
+
+void Metal::StateTracker::RecordExternalCmdBuf(id<MTLCommandBuffer> cmdbuf)
+{
+  if (cmdbuf)
+    m_last_render_cmdbuf = MRCRetain(cmdbuf);
 }
 
 bool Metal::StateTracker::ReadLatestBBoxSnapshot(BBoxType* out)

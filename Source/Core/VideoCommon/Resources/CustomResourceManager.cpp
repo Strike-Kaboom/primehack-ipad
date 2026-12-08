@@ -38,9 +38,20 @@ void CustomResourceManager::Shutdown()
     m_async_shader_compiler->ClearAllWork();
   }
 
+  m_draw_material_resources.clear();
+  m_postprocessing_material_resources.clear();
+  m_shader_resources.clear();
+  m_texture_data_resources.clear();
+  m_texture_sampler_resources.clear();
+
+  m_invalid_transparent_texture.reset();
+  m_invalid_color_texture.reset();
+  m_invalid_cubemap_texture.reset();
+  m_invalid_array_texture.reset();
+
   m_asset_cache.Shutdown();
+  m_texture_pool.Reset();
   m_worker_thread.Shutdown();
-  Reset();
 }
 
 void CustomResourceManager::Reset()

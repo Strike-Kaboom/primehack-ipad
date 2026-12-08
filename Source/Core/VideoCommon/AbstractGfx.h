@@ -161,6 +161,9 @@ public:
 
   virtual void Flush() {}
   virtual void WaitForGPUIdle() {}
+  // Unconditionally drain already-committed GPU work when entering background on iOS
+  // (even when bAsyncPresent skips blocking waits during active gameplay).
+  virtual void WaitForGPUIdleForBackground() { WaitForGPUIdle(); }
 
   // For opengl's glDrawBuffer
   virtual void SelectLeftBuffer() {}

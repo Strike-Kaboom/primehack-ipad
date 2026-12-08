@@ -120,23 +120,29 @@ u32 AddressDB::lookup_dynamic_address(Core::CPUThreadGuard const& guard, Game ga
       default:
         return 0;
     }
-    result_addr = PowerPC::MMU::HostRead<u32>(guard, result_addr + offset);
+    const u32 read_addr = result_addr + offset;
+    if (!mem_check(read_addr)) {
+      return 0;
+    }
+    result_addr = PowerPC::MMU::HostRead<u32>(guard, read_addr);
     if (!mem_check(result_addr)) {
       return 0;
     }
   }
 
   if (r2->second.offset_list.size() > 0) {
+    u32 final_addr = 0;
     switch (region) {
       case Region::NTSC_U:
-        return result_addr + std::get<0>(*it);
+        final_addr = result_addr + std::get<0>(*it);
         break;
       case Region::PAL:
-        return result_addr + std::get<1>(*it);
+        final_addr = result_addr + std::get<1>(*it);
         break;
       default:
         return 0;
     }
+    return mem_check(final_addr) ? final_addr : 0;
   }
   return 0;
 }

@@ -113,8 +113,10 @@ ResultCode HostFileSystem::Close(Fd fd)
   if (!handle)
     return ResultCode::Invalid;
 
-  if (handle->host_file && handle->host_file.use_count() == 1 &&
-      (u8(handle->mode) & u8(Mode::Write)) != 0 && handle->host_file->IsOpen())
+  // Sync on close of any writable handle (not just use_count() == 1) so closing a write handle
+  // while a read handle is still open never skips durability flushing.
+  if (handle->host_file && (u8(handle->mode) & u8(Mode::Write)) != 0 &&
+      handle->host_file->IsOpen())
   {
     handle->host_file->Sync();
   }

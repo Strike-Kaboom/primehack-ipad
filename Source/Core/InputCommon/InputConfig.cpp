@@ -67,7 +67,7 @@ bool InputConfig::LoadConfig()
           // the camera stick and the pointer without any function.
           if (std::string_view(profile_setting).starts_with("PrimeHack") &&
               (!prime::IsSupportedGameID(SConfig::GetInstance().GetGameID()) ||
-               !Config::Get(Config::PRIMEHACK_ENABLE)))
+               !prime::IsPrimeHackEnabledForRun()))
           {
             continue;
           }

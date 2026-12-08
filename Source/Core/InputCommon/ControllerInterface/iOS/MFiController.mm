@@ -387,36 +387,88 @@ void MFiController::DisconnectInputGate(
 
 bool MFiController::AreControlsNeutral(GCController* controller)
 {
-  // Read physical values, never gated GetState. Gravity/gyro do not participate: gravity is
-  // nonzero at rest and motion should resume normally once the closing controls are released.
-  // Use a realistic rest tolerance for analog sticks/triggers so typical DualSense micro-drift
-  // never keeps gameplay input suppressed after dismissing an overlay.
-  constexpr float kButtonNeutralThreshold = 0.05f;
-  constexpr float kAxisNeutralThreshold = 0.15f;
-  GCPhysicalInputProfile* snapshot = [controller.physicalInputProfile capture];
-  for (GCControllerElement* element in snapshot.elements.allValues)
+  @autoreleasepool
   {
-    if ([element isKindOfClass:[GCControllerButtonInput class]])
+    // Read physical values, never gated GetState. Gravity/gyro do not participate: gravity is
+    // nonzero at rest and motion should resume normally once the closing controls are released.
+    // Use realistic rest tolerances (0.32 for sticks to clear PrimeHack's 30% max deadzone, 0.20
+    // for analog triggers so lightly resting fingers on L2/R2 don't freeze gameplay input, and
+    // skip non-clicked touchpad surfaces).
+    constexpr float kButtonNeutralThreshold = 0.05f;
+    constexpr float kAnalogTriggerNeutralThreshold = 0.20f;
+    constexpr float kAxisNeutralThreshold = 0.32f;
+    GCPhysicalInputProfile* snapshot = [controller.physicalInputProfile capture];
+    // Identify DualSense / DualShock 4 touchpad surface pads (exposed as GCControllerDirectionPad,
+    // not GCControllerTouchpad) so resting a thumb on the touchpad never blocks neutral release.
+    GCControllerDirectionPad* touchpad_primary = nil;
+    GCControllerDirectionPad* touchpad_secondary = nil;
+    if (@available(iOS 14.5, tvOS 14.5, *))
     {
-      GCControllerButtonInput* button = (GCControllerButtonInput*)element;
-      if (button.isPressed || std::abs(button.value) > kButtonNeutralThreshold)
-        return false;
+      if ([snapshot isKindOfClass:[GCDualSenseGamepad class]])
+      {
+        GCDualSenseGamepad* ds = (GCDualSenseGamepad*)snapshot;
+        touchpad_primary = ds.touchpadPrimary;
+        touchpad_secondary = ds.touchpadSecondary;
+      }
     }
-    else if ([element isKindOfClass:[GCControllerAxisInput class]])
+    if (!touchpad_primary && [snapshot isKindOfClass:[GCDualShockGamepad class]])
     {
-      if (std::abs(((GCControllerAxisInput*)element).value) > kAxisNeutralThreshold)
-        return false;
+      GCDualShockGamepad* ds4 = (GCDualShockGamepad*)snapshot;
+      touchpad_primary = ds4.touchpadPrimary;
+      touchpad_secondary = ds4.touchpadSecondary;
     }
-    else if ([element isKindOfClass:[GCControllerDirectionPad class]])
+    for (GCControllerElement* element in snapshot.elements.allValues)
     {
-      GCControllerDirectionPad* pad = (GCControllerDirectionPad*)element;
-      if (std::abs(pad.xAxis.value) > kAxisNeutralThreshold ||
-          std::abs(pad.yAxis.value) > kAxisNeutralThreshold || pad.up.isPressed ||
-          pad.down.isPressed || pad.left.isPressed || pad.right.isPressed)
-        return false;
+      if (element == touchpad_primary || element == touchpad_secondary)
+        continue;
+      if ([element isKindOfClass:[GCControllerTouchpad class]])
+      {
+        GCControllerTouchpad* touchpad = (GCControllerTouchpad*)element;
+        if (touchpad.button.isPressed)
+          return false;
+        continue;
+      }
+      if ([element isKindOfClass:[GCControllerButtonInput class]])
+      {
+        GCControllerButtonInput* button = (GCControllerButtonInput*)element;
+        const float threshold =
+            button.isAnalog ? kAnalogTriggerNeutralThreshold : kButtonNeutralThreshold;
+        if (button.isAnalog)
+        {
+          if (std::abs(button.value) > threshold)
+            return false;
+        }
+        else if (button.isPressed || std::abs(button.value) > threshold)
+        {
+          return false;
+        }
+      }
+      else if ([element isKindOfClass:[GCControllerAxisInput class]])
+      {
+        if (std::abs(((GCControllerAxisInput*)element).value) > kAxisNeutralThreshold)
+          return false;
+      }
+      else if ([element isKindOfClass:[GCControllerDirectionPad class]])
+      {
+        GCControllerDirectionPad* pad = (GCControllerDirectionPad*)element;
+        if (pad.isAnalog)
+        {
+          // Analog thumbsticks report directional sub-buttons as pressed well below 0.32f; use the
+          // analog axis threshold so stick drift inside PrimeHack's deadzone never stalls release.
+          if (std::abs(pad.xAxis.value) > kAxisNeutralThreshold ||
+              std::abs(pad.yAxis.value) > kAxisNeutralThreshold)
+            return false;
+        }
+        else if (std::abs(pad.xAxis.value) > kAxisNeutralThreshold ||
+                 std::abs(pad.yAxis.value) > kAxisNeutralThreshold || pad.up.isPressed ||
+                 pad.down.isPressed || pad.left.isPressed || pad.right.isPressed)
+        {
+          return false;
+        }
+      }
     }
+    return true;
   }
-  return true;
 }
 
 Core::DeviceRemoval MFiController::UpdateInput()

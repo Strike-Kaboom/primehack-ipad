@@ -223,8 +223,12 @@ bool AVAudioEngineSound::buildGraphLocked(bool start_now)
       if (limiter)
       {
         AudioUnit au = limiter.audioUnit;
-        const OSStatus gain =
-            AudioUnitSetParameter(au, kLimiterParam_PreGain, kAudioUnitScope_Global, 0, 10.0f, 0);
+        // Reduce pre-gain from +10 dB to +6 dB when Cabin DRC (+4.5 dB makeup) is active so the
+        // two boosts don't stack to +14.5 dB and pump on loud explosions.
+        const AudioUnitParameterValue pre_gain =
+            Config::Get(Config::MAIN_AUDIO_CABIN_DRC) ? 6.0f : 10.0f;
+        const OSStatus gain = AudioUnitSetParameter(au, kLimiterParam_PreGain,
+                                                    kAudioUnitScope_Global, 0, pre_gain, 0);
         // 7 ms attack (look-ahead) and the longest decay keep bass transients from pumping.
         const OSStatus attack =
             AudioUnitSetParameter(au, kLimiterParam_AttackTime, kAudioUnitScope_Global, 0, 0.007f, 0);
@@ -640,9 +644,20 @@ void AVAudioEngineSound::refreshFromConfig()
     if (!guard->alive || !self_ptr->m_engine)
       return;
     if (self_ptr->modeChangedLocked())
+    {
       self_ptr->rebuildLocked();
+    }
     else
+    {
       self_ptr->applyHeadTrackingLocked();
+      if (self_ptr->m_spatial_limiter)
+      {
+        const AudioUnitParameterValue pre_gain =
+            Config::Get(Config::MAIN_AUDIO_CABIN_DRC) ? 6.0f : 10.0f;
+        AudioUnitSetParameter(self_ptr->m_spatial_limiter.audioUnit, kLimiterParam_PreGain,
+                              kAudioUnitScope_Global, 0, pre_gain, 0);
+      }
+    }
   });
 }
 
@@ -656,7 +671,10 @@ bool AVAudioEngineSound::Init()
     bool ok;
     {
       std::lock_guard lock(m_guard->mutex);
-      ok = buildGraphLocked(/*start_now=*/true);
+      // Defer starting the engine to PostInitSoundStream -> SetRunning(true) (matching
+      // CoreAudioSound::Init) so transient boot audio-session errors don't permanently fall back
+      // to silent NullSound for the entire game session.
+      ok = buildGraphLocked(/*start_now=*/false);
     }
     if (!ok)
       return false;
@@ -726,8 +744,8 @@ bool AVAudioEngineSound::SetRunning(bool running)
 
 void AVAudioEngineSound::SetVolume(int volume)
 {
-  m_volume_percent = std::clamp(volume, 0, 100);
   std::lock_guard lock(m_guard->mutex);
+  m_volume_percent = std::clamp(volume, 0, 100);
   if (m_engine)
     m_engine.mainMixerNode.outputVolume = m_volume_percent / 100.0f;
 }

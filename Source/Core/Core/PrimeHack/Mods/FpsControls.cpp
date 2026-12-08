@@ -92,9 +92,11 @@ void FpsControls::run_mod(Game game, Region region) {
   // leftover angle never replays when returning to first-person.
   if (!freelook_ran_this_frame) {
     quick_turn_frames = 0;
+    pitch_recentre_frames = 0;
     turn_accel_progress = 0.f;
     turn_accel_sign = 0;
     prev_quick_turn_held = CheckQuickTurn();
+    prev_pitch_recentre_held = CheckPitchRecentre();
   }
 
   // PrimeHack for iPad: tell the app whether the player is in control (not on the pause menu, map
@@ -190,6 +192,14 @@ void FpsControls::run_mod(Game game, Region region) {
             default: beam = PublishedBeam::Power; break;
           }
         }
+        LOOKUP_DYN(missiles);
+        LOOKUP_DYN(missiles_cap);
+        if (missiles != 0 && missiles_cap != 0) {
+          const u32 cap = read32(missiles_cap);
+          if (cap > 0 && cap <= 255) {
+            missile_empty = read32(missiles) == 0;
+          }
+        }
         LOOKUP_DYN(health);
         check_health(health);
       } else if (game == Game::PRIME_3 || game == Game::PRIME_3_STANDALONE) {
@@ -249,15 +259,20 @@ void FpsControls::run_mod(Game game, Region region) {
 
 bool FpsControls::input_disabled() const {
   LOOKUP_DYN(menu_state);
+  if (menu_state == 0) {
+    return false;
+  }
   return read32(menu_state) != 0;
 }
 
 void FpsControls::calculate_pitchyaw_delta() {
   if (input_disabled()) {
     quick_turn_frames = 0;
+    pitch_recentre_frames = 0;
     turn_accel_progress = 0.f;
     turn_accel_sign = 0;
     prev_quick_turn_held = false;
+    prev_pitch_recentre_held = false;
     return;
   }
   freelook_ran_this_frame = true;
@@ -274,6 +289,7 @@ void FpsControls::calculate_pitchyaw_delta() {
   const bool quick_turn_held = CheckQuickTurn();
   if (quick_turn_held && !prev_quick_turn_held && quick_turn_frames == 0) {
     quick_turn_frames = 10;
+    pitch_recentre_frames = 0;
     interpolating = false;
     turn_accel_progress = 0.f;
   }
@@ -284,15 +300,27 @@ void FpsControls::calculate_pitchyaw_delta() {
     return;
   }
 
-  if (CheckPitchRecentre()) {
-    turn_accel_progress = 0.f;
-    calculate_pitch_to_target(0.f);
-    return;
+  // PrimeHack for iPad: edge-triggered smooth 10-frame pitch recenter (R3 on GC / L1+R3 on Wii)
+  // so a quick stick click smoothly levels vertical look while still letting you turn horizontally.
+  const bool recentre_held = CheckPitchRecentre();
+  if (recentre_held && !prev_pitch_recentre_held) {
+    constexpr float kRecentreSnapMargin = 0.02f;
+    if (std::abs(pitch) <= kRecentreSnapMargin) {
+      pitch = 0.f;
+      pitch_recentre_frames = 0;
+    } else {
+      pitch_recentre_start = pitch;
+      pitch_recentre_frames = 10;
+    }
   }
+  prev_pitch_recentre_held = recentre_held;
   interpolating = false;
 
   const double vy = GetVerticalAxis();
   double hx = GetHorizontalAxis();
+  if (std::abs(vy) > 0.0) {
+    pitch_recentre_frames = 0;
+  }
 
 #ifdef IPHONEOS
   // PrimeHack for iPad: optional Turn Acceleration ramp when holding full horizontal deflection.
@@ -338,7 +366,12 @@ void FpsControls::calculate_pitchyaw_delta() {
   }
 #endif
 
-  pitch += static_cast<float>(vy) * compensated_sens * (InvertedY() ? 1.f : -1.f);
+  if (pitch_recentre_frames > 0) {
+    pitch_recentre_frames--;
+    pitch = pitch_recentre_start * (static_cast<float>(pitch_recentre_frames) / 10.f);
+  } else {
+    pitch += static_cast<float>(vy) * compensated_sens * (InvertedY() ? 1.f : -1.f);
+  }
   pitch = std::clamp(pitch, -1.52f, 1.52f);
 
   yaw += static_cast<float>(hx) * compensated_sens * (InvertedX() ? 1.f : -1.f);
@@ -348,6 +381,7 @@ void FpsControls::calculate_pitchyaw_delta() {
 void FpsControls::sync_view_from_game(float game_yaw, u32 pitch_addr) {
   needs_view_sync = false;
   quick_turn_frames = 0;
+  pitch_recentre_frames = 0;
   turn_accel_progress = 0.f;
   turn_accel_sign = 0;
   if (std::isfinite(game_yaw)) {
@@ -393,6 +427,7 @@ void FpsControls::update_pitchyaw_locked() {
   pitch = std::clamp(pitch, -1.52f, 1.52f);
   needs_view_sync = false;
   quick_turn_frames = 0;
+  pitch_recentre_frames = 0;
   turn_accel_progress = 0.f;
   turn_accel_sign = 0;
 }
@@ -490,6 +525,13 @@ void FpsControls::handle_beam_visor_switch(std::array<int, 4> const &beams,
     }
   }
 
+  // PrimeHack for iPad: never switch beams or visors while paused / on Area Map / Logbook, or
+  // while rolled in Morph Ball (writing active_visor = Scan in Morph Ball trips AutoEFB readbacks).
+  LOOKUP_DYN(ball_state);
+  if (input_disabled() || (ball_state != 0 && read32(ball_state) != 0)) {
+    return;
+  }
+
   if (has_beams && GetVariableManager()->get_uint(*active_guard, "switch_ready")) {
     const int beam_id = get_beam_switch(beams);
     if (beam_id != -1) {
@@ -501,10 +543,11 @@ void FpsControls::handle_beam_visor_switch(std::array<int, 4> const &beams,
   if (active_visor == 0) {
     return;
   }
+  const u32 current_visor_id = read32(active_visor);
   int visor_id, visor_off;
-  std::tie(visor_id, visor_off) = get_visor_switch(visors, read32(active_visor) == 0);
+  std::tie(visor_id, visor_off) = get_visor_switch(visors, current_visor_id == 0);
 
-  if (visor_id != -1) {
+  if (visor_id != -1 && static_cast<u32>(visor_id) != current_visor_id) {
     if (read32(powerups_array + (visor_off * powerups_size) + powerups_offset)) {
       write32(visor_id, active_visor);
 
@@ -528,8 +571,12 @@ void FpsControls::handle_beam_visor_switch(std::array<int, 4> const &beams,
 
 void FpsControls::run_mod_menu(Game game, Region region) {
   if (region == Region::NTSC_U) {
-    u32 p0 = read32(Core::System::GetInstance().GetPPCState().gpr[13] - 0x2870);
-    if (!mem_check(p0)) {
+    const u32 sda = Core::System::GetInstance().GetPPCState().gpr[13] - 0x2870;
+    if (!mem_check(sda)) {
+      return;
+    }
+    u32 p0 = read32(sda);
+    if (!mem_check(p0) || !mem_check(p0 + 0xc54)) {
       return;
     }
     p0 = read32(p0 + 0xc54) + 0x9c;
@@ -796,12 +843,15 @@ void FpsControls::run_mod_mp2(Region region) {
   cplayer_xf.write_to(*active_guard, player + xf_offset);
 
   LOOKUP(tweak_player_offset);
-  const u32 tweak_player_ptr = read32(Core::System::GetInstance().GetPPCState().gpr[13] + tweak_player_offset);
-  if (mem_check(tweak_player_ptr)) {
-    const u32 tweak_player_address = read32(tweak_player_ptr);
-    if (mem_check(tweak_player_address)) {
-      // This one's stored as degrees instead of radians
-      writef32(87.0896f, tweak_player_address + 0x180);
+  const u32 tweak_player_sda = Core::System::GetInstance().GetPPCState().gpr[13] + tweak_player_offset;
+  if (mem_check(tweak_player_sda)) {
+    const u32 tweak_player_ptr = read32(tweak_player_sda);
+    if (mem_check(tweak_player_ptr)) {
+      const u32 tweak_player_address = read32(tweak_player_ptr);
+      if (mem_check(tweak_player_address)) {
+        // This one's stored as degrees instead of radians
+        writef32(87.0896f, tweak_player_address + 0x180);
+      }
     }
   }
 }
@@ -832,11 +882,14 @@ void FpsControls::run_mod_mp2_gc(Region region) {
   const u32 crosshair_color_rgba = show_crosshair ? GetGCCrosshairColor() : 0x4b7ea331;
   set_code_group_state("show_crosshair", show_crosshair ? ModState::ENABLED : ModState::DISABLED);
   LOOKUP(tweakgui_offset);
-  const u32 tweakgui_ptr = read32(Core::System::GetInstance().GetPPCState().gpr[13] + tweakgui_offset);
-  if (mem_check(tweakgui_ptr)) {
-    const u32 tweakgui_addr = read32(tweakgui_ptr);
-    if (mem_check(tweakgui_addr)) {
-      write32(crosshair_color_rgba, tweakgui_addr + 0x268);
+  const u32 tweakgui_sda = Core::System::GetInstance().GetPPCState().gpr[13] + tweakgui_offset;
+  if (mem_check(tweakgui_sda)) {
+    const u32 tweakgui_ptr = read32(tweakgui_sda);
+    if (mem_check(tweakgui_ptr)) {
+      const u32 tweakgui_addr = read32(tweakgui_ptr);
+      if (mem_check(tweakgui_addr)) {
+        write32(crosshair_color_rgba, tweakgui_addr + 0x268);
+      }
     }
   }
 
@@ -874,14 +927,17 @@ void FpsControls::run_mod_mp2_gc(Region region) {
   cplayer_xf.write_to(*active_guard, player + xf_offset);
 
   LOOKUP(tweak_player_offset);
-  const u32 tweak_player_ptr = read32(Core::System::GetInstance().GetPPCState().gpr[13] + tweak_player_offset);
-  if (mem_check(tweak_player_ptr)) {
-    const u32 tweak_player_address = read32(tweak_player_ptr);
-    if (mem_check(tweak_player_address)) {
-      // Freelook rotation speed tweak
-      writef32(1000.f, tweak_player_address + 0x188);
-      // Freelook pitch half-angle range tweak
-      writef32(87.0896f, tweak_player_address + 0x184);
+  const u32 tweak_player_sda = Core::System::GetInstance().GetPPCState().gpr[13] + tweak_player_offset;
+  if (mem_check(tweak_player_sda)) {
+    const u32 tweak_player_ptr = read32(tweak_player_sda);
+    if (mem_check(tweak_player_ptr)) {
+      const u32 tweak_player_address = read32(tweak_player_ptr);
+      if (mem_check(tweak_player_address)) {
+        // Freelook rotation speed tweak
+        writef32(1000.f, tweak_player_address + 0x188);
+        // Freelook pitch half-angle range tweak
+        writef32(87.0896f, tweak_player_address + 0x184);
+      }
     }
   }
 }
@@ -1148,6 +1204,8 @@ void FpsControls::on_reset() {
   freelook_ran_this_frame = false;
   prev_quick_turn_held = false;
   quick_turn_frames = 0;
+  prev_pitch_recentre_held = false;
+  pitch_recentre_frames = 0;
   turn_accel_progress = 0.f;
   turn_accel_sign = 0;
 }
@@ -1164,6 +1222,8 @@ bool FpsControls::init_mod(Game game, Region region) {
   freelook_ran_this_frame = false;
   prev_quick_turn_held = false;
   quick_turn_frames = 0;
+  prev_pitch_recentre_held = false;
+  pitch_recentre_frames = 0;
   turn_accel_progress = 0.f;
   turn_accel_sign = 0;
 

@@ -71,6 +71,7 @@ public:
   void EndRenderPass();
   void FlushEncoders();
   void WaitForFlushedEncoders();
+  void RecordExternalCmdBuf(id<MTLCommandBuffer> cmdbuf);
   // iCube bbox latch: copy the newest committed bbox snapshot whose cmdbuf has retired into `out`
   // (NUM_BBOX_VALUES BBoxType). Returns false if no retired snapshot exists yet (cold start ->
   // caller must do a real WaitForFlushedEncoders and read the live buffer).

@@ -4320,7 +4320,8 @@ struct CachedInterpreter::MicroOpHandlers
     const u32 b = 0xFFFFFFFFu;
     const u32 result = a + b + carry;
     ppc_state.gpr[m.rd] = result;
-    ppc_state.SetCarry(CI_Helper_Carry(a, carry - 1));
+    // 33-bit unsigned sum: a + 0xFFFFFFFF + carry overflows iff a != 0 || carry != 0.
+    ppc_state.SetCarry(a != 0 || carry != 0);
     if ((m.imm & 1u) != 0)
       ppc_state.SetXER_OV(CI_HasAddOverflowed(a, b, result));
     if (m.rc)
@@ -4401,7 +4402,8 @@ struct CachedInterpreter::MicroOpHandlers
     const u32 carry = ppc_state.GetCarry();
     const u32 result = a + b + carry;
     ppc_state.gpr[m.rd] = result;
-    ppc_state.SetCarry(CI_Helper_Carry(a, carry - 1));
+    // 33-bit unsigned sum: a + 0xFFFFFFFF + carry overflows iff a != 0 || carry != 0.
+    ppc_state.SetCarry(a != 0 || carry != 0);
     if ((m.imm & 1u) != 0)
       ppc_state.SetXER_OV(CI_HasAddOverflowed(a, b, result));
     if (m.rc)
@@ -5691,8 +5693,10 @@ s32 CachedInterpreter::StoreLoopFill(PowerPC::PowerPCState& ppc_state,
     return normal_distance;
 
   const u32 bulk_count = count - 1;  // iterations we bulk-fill; the records run the last one.
-  // Overflow guard on total = bulk_count * stride (32-bit guest space). stride is small (M <= 60).
+  // Overflow guard on total = bulk_count * stride (32-bit guest space) and signed downcount debit.
   if (stride != 0 && bulk_count > (0xFFFFFFFFu / stride))
+    return normal_distance;
+  if (per_iter_cycles != 0 && bulk_count > (static_cast<u32>(INT32_MAX) / per_iter_cycles))
     return normal_distance;
   const u32 total = bulk_count * stride;
   if (total == 0)
@@ -5807,9 +5811,10 @@ s32 CachedInterpreter::CacheLoopFlush(PowerPC::PowerPCState& ppc_state,
     return normal_distance;
 
   const u32 bulk_count = count - 1;  // iterations we fast-forward; the records run the last one.
-  // Overflow guard on the byte span we step across (32-bit guest space). stride is a positive forward
-  // step; the addresses wrap mod 2^32 exactly as the guest addi would, so we only guard the multiply.
+  // Overflow guard on the byte span we step across (32-bit guest space) and signed downcount debit.
   if (stride != 0 && bulk_count > (0xFFFFFFFFu / stride))
+    return normal_distance;
+  if (per_iter_cycles != 0 && bulk_count > (static_cast<u32>(INT32_MAX) / per_iter_cycles))
     return normal_distance;
 
   // rA==0 form guaranteed by the recognizer => EA == gpr[reg_b], and line i is gpr[reg_b] + i*stride.

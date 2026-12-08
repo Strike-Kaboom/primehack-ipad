@@ -11,11 +11,15 @@ namespace prime {
 class UnlockHypermode : public PrimeMod {
 public:
   void run_mod(Game game, Region region) override {
-    if (game != Game::MENU) {
+    if (game != Game::MENU || r13_offset == 0) {
       return;
     }
 
-    u32 base = read32(Core::System::GetInstance().GetPPCState().gpr[13] - r13_offset);
+    const u32 sda = Core::System::GetInstance().GetPPCState().gpr[13] - r13_offset;
+    if (!mem_check(sda)) {
+      return;
+    }
+    u32 base = read32(sda);
     if (!mem_check(base)) {
       return;
     }
@@ -40,7 +44,7 @@ public:
   GEN_NAME(UnlockHypermode)
 
 private:
-  u32 r13_offset;
+  u32 r13_offset = 0;
 };
 
 } // namespace prime

@@ -112,6 +112,9 @@ private:
   bool freelook_ran_this_frame = false;
   bool prev_quick_turn_held = false;
   int quick_turn_frames = 0;
+  bool prev_pitch_recentre_held = false;
+  int pitch_recentre_frames = 0;
+  float pitch_recentre_start = 0.f;
   float turn_accel_progress = 0.f;
   int turn_accel_sign = 0;
 };

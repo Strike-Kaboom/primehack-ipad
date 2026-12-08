@@ -600,7 +600,8 @@ bool Motor::State::StartEngineOnQueue()
 
   haptic_player = player;
   recreate_player = false;
-  applied_controller_on.reset();
+  // A newly created CHHapticAdvancedPatternPlayer starts in the stopped state.
+  applied_controller_on = false;
   applied_strength = 1.0f;
   last_sent_strength = 1.0f;
 

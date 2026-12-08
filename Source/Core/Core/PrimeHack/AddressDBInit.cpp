@@ -220,6 +220,8 @@ void init_db(AddressDB& addr_db) {
   addr_db.register_dynamic_address(Game::PRIME_2, "current_beam", "powerups_array", {mrp1(0x0c)});
   addr_db.register_dynamic_address(Game::PRIME_2, "health", "powerups_array", {mrp1(0x14)});
   addr_db.register_dynamic_address(Game::PRIME_2, "active_visor", "powerups_array", {mrp1(0x34)});
+  addr_db.register_dynamic_address(Game::PRIME_2, "missiles", "powerups_array", {mrp1(0x26c)});
+  addr_db.register_dynamic_address(Game::PRIME_2, "missiles_cap", "powerups_array", {mrp1(0x270)});
 
   addr_db.register_dynamic_address(Game::PRIME_2, "world_id", "world_id_ptr", {rp0, rp0});
 
@@ -256,6 +258,8 @@ void init_db(AddressDB& addr_db) {
   addr_db.register_dynamic_address(Game::PRIME_2_GCN, "current_beam", "player_state", {mrp1(0x0c)});
   addr_db.register_dynamic_address(Game::PRIME_2_GCN, "health", "player_state", {mrp1(0x14)});
   addr_db.register_dynamic_address(Game::PRIME_2_GCN, "active_visor", "player_state", {mrp1(0x34)});
+  addr_db.register_dynamic_address(Game::PRIME_2_GCN, "missiles", "player_state", {mrp1(0x26c)});
+  addr_db.register_dynamic_address(Game::PRIME_2_GCN, "missiles_cap", "player_state", {mrp1(0x270)});
 
   addr_db.register_dynamic_address(Game::PRIME_2_GCN, "world_id", "world", {mrp1(0x8)});
 

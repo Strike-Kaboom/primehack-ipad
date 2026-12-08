@@ -161,8 +161,10 @@ void ViewModifier::run_mod_mp1_gc() {
   const u32 r13 = Core::System::GetInstance().GetPPCState().gpr[13];
   const float fov = std::min(get_fov(), 170.f);
   writef32(fov, camera + 0x15c + version_offset);
-  writef32(fov, r13 + fov_fp_offset);
-  writef32(fov, r13 + fov_tp_offset);
+  if (mem_check(r13 + fov_fp_offset))
+    writef32(fov, r13 + fov_fp_offset);
+  if (mem_check(r13 + fov_tp_offset))
+    writef32(fov, r13 + fov_tp_offset);
 
   adjust_viewmodel(fov, gun_pos, camera + 0x160 + version_offset,
     0x3d200000);
@@ -260,11 +262,14 @@ void ViewModifier::run_mod_mp2_gc() {
   }
   const float fov = std::min(get_fov(), 170.f);
   writef32(fov, camera + 0x1f0);
-  const u32 tweakgun_ptr = read32(Core::System::GetInstance().GetPPCState().gpr[13] + tweakgun_offset);
-  if (mem_check(tweakgun_ptr)) {
-    const u32 tweakgun_obj = read32(tweakgun_ptr);
-    if (mem_check(tweakgun_obj)) {
-      adjust_viewmodel(fov, tweakgun_obj + 0x50, camera + 0x1cc, 0x3d200000);
+  const u32 tweakgun_sda = Core::System::GetInstance().GetPPCState().gpr[13] + tweakgun_offset;
+  if (mem_check(tweakgun_sda)) {
+    const u32 tweakgun_ptr = read32(tweakgun_sda);
+    if (mem_check(tweakgun_ptr)) {
+      const u32 tweakgun_obj = read32(tweakgun_ptr);
+      if (mem_check(tweakgun_obj)) {
+        adjust_viewmodel(fov, tweakgun_obj + 0x50, camera + 0x1cc, 0x3d200000);
+      }
     }
   }
 }

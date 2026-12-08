@@ -88,13 +88,18 @@ void PrimeMod::set_code_group_state(std::string_view group_name, ModState new_st
 
 void PrimeMod::overlay_disable() {
   stashed_state = state;
-  set_state(ModState::DISABLED);
+  set_state_no_notify(ModState::DISABLED);
+  if (*stashed_state == ModState::ENABLED)
+    on_savestate_stash();
   apply_instruction_changes(true);
 }
 
 void PrimeMod::lift_overlay() {
   if (stashed_state) {
-    set_state(*stashed_state);
+    const ModState restored = *stashed_state;
+    set_state_no_notify(restored);
+    if (restored == ModState::ENABLED)
+      on_savestate_restore();
     apply_instruction_changes(true);
   }
   stashed_state = std::nullopt;

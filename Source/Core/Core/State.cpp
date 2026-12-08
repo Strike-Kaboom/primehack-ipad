@@ -942,22 +942,12 @@ static bool LoadAsFromCore(Core::System& system, std::string filename)
   // Ensure all data has reached the filesystem before trying to use it.
   s_compress_and_dump_thread.WaitForCompletion();
 
-  // Save temp buffer for undo load state
   auto& movie = system.GetMovie();
-  if (!movie.IsJustStartingRecordingInputFromSaveState())
-  {
-    SaveToBuffer(system, s_undo_load_buffer);
-    s_has_undo_load_state.store(!s_undo_load_buffer.empty(), std::memory_order_release);
-    const std::string dtmpath = File::GetUserPath(D_STATESAVES_IDX) + "undo.dtm";
-    if (movie.IsMovieActive())
-      movie.SaveRecording(dtmpath);
-    else if (File::Exists(dtmpath))
-      File::Delete(dtmpath);
-  }
-
   bool was_file_read = false;
   bool loaded_successfully = false;
 
+  // Read and verify the target state file BEFORE replacing s_undo_load_buffer so a missing,
+  // empty, or unreadable file never destroys a prior valid undo buffer.
   // brackets here are so buffer gets freed ASAP
   {
     Common::UniqueBuffer<u8> buffer;
@@ -966,6 +956,20 @@ static bool LoadAsFromCore(Core::System& system, std::string filename)
     if (!buffer.empty())
     {
       was_file_read = true;
+      if (!movie.IsJustStartingRecordingInputFromSaveState())
+      {
+        Common::UniqueBuffer<u8> prev_undo;
+        if (SaveToBuffer(system, prev_undo) > 0 && !prev_undo.empty())
+        {
+          s_undo_load_buffer = std::move(prev_undo);
+          s_has_undo_load_state.store(true, std::memory_order_release);
+          const std::string dtmpath = File::GetUserPath(D_STATESAVES_IDX) + "undo.dtm";
+          if (movie.IsMovieActive())
+            movie.SaveRecording(dtmpath);
+          else if (File::Exists(dtmpath))
+            File::Delete(dtmpath);
+        }
+      }
       loaded_successfully = LoadFromBuffer(system, buffer);
     }
   }

@@ -203,6 +203,7 @@ bool SupportsVolumeChanges(std::string_view backend)
 
 void UpdateSoundStream(Core::System& system)
 {
+  std::lock_guard<std::recursive_mutex> lock(GetSoundStreamMutex());
   SoundStream* sound_stream = system.GetSoundStream();
 
   if (sound_stream)
@@ -215,6 +216,7 @@ void UpdateSoundStream(Core::System& system)
 
 void SetSoundStreamRunning(Core::System& system, bool running)
 {
+  std::lock_guard<std::recursive_mutex> lock(GetSoundStreamMutex());
   SoundStream* sound_stream = system.GetSoundStream();
 
   if (!sound_stream)
@@ -322,6 +324,7 @@ void ToggleMuteVolume(Core::System& system)
 #ifdef IPHONEOS
 ::AVAudioEngineSound* GetActiveAVAudioEngineSound()
 {
+  std::lock_guard<std::recursive_mutex> lock(GetSoundStreamMutex());
   using namespace Core;
   System& sys = System::GetInstance();
   SoundStream* ss = sys.GetSoundStream();

@@ -45,14 +45,14 @@ void CustomAssetCache::Initialize()
 
 void CustomAssetCache::Shutdown()
 {
-  Reset();
+  Reset(/*restart_worker_threads=*/false);
 
   m_asset_loader.Shutdown();
 }
 
-void CustomAssetCache::Reset()
+void CustomAssetCache::Reset(bool restart_worker_threads)
 {
-  m_asset_loader.Reset(true);
+  m_asset_loader.Reset(restart_worker_threads);
 
   m_active_assets = {};
   m_pending_assets = {};

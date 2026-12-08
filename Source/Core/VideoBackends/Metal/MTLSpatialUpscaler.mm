@@ -14,6 +14,7 @@
 #include "VideoBackends/Metal/MTLUtil.h"
 
 #include "VideoCommon/TextureConfig.h"
+#include "VideoCommon/VideoConfig.h"
 
 namespace Metal
 {
@@ -161,8 +162,11 @@ const AbstractTexture* SpatialUpscaler::Upscale(const AbstractTexture* source,
     [scaler setInputContentHeight:in_height];
     [scaler encodeToCommandBuffer:cmdbuf];
 
+    if (IsVideoAppInBackground())
+      return nullptr;
     [cmdbuf addCompletedHandler:^(id<MTLCommandBuffer> buf) { AddGPUTime(buf, true); }];
     [cmdbuf commit];
+    g_state_tracker->RecordExternalCmdBuf(cmdbuf);
   }
 
   return m_output.get();

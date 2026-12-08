@@ -304,7 +304,8 @@ GCMemcardDirectory::~GCMemcardDirectory()
   m_flush_trigger.Set();
   m_flush_thread.join();
 
-  FlushToFile();
+  if (Config::Get(Config::SESSION_SAVE_DATA_WRITABLE))
+    FlushToFile();
 }
 
 s32 GCMemcardDirectory::Read(u32 src_address, s32 length, u8* dest_address)
@@ -406,7 +407,12 @@ s32 GCMemcardDirectory::Write(u32 dest_address, s32 length, const u8* src_addres
             DirectoryWrite(dest_address + bytes_written, to_write, src_address + bytes_written);
         length -= to_write;
       }
-      return bytes_written;
+      l.unlock();
+      if (extra)
+        extra = Write(dest_address + bytes_written, extra, src_address + bytes_written);
+      if (offset + bytes_written == Memcard::BLOCK_SIZE)
+        m_flush_trigger.Set();
+      return bytes_written + extra;
     }
     case 3:
       m_last_block = block;

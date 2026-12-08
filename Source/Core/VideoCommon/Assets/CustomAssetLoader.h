@@ -79,5 +79,8 @@ private:
   std::mutex m_assets_loaded_lock;
 
   std::set<std::size_t> m_handles_in_progress;
+  // Handles loaded since the last TakeLoadResults(), guarded by m_assets_to_load_lock, so
+  // ScheduleAssetsToLoad cannot immediately pop and unload a just-loaded asset before Manager takes it.
+  std::set<std::size_t> m_handles_loaded;
 };
 }  // namespace VideoCommon

@@ -12,6 +12,7 @@
 #include "Common/CommonFuncs.h"
 #include "Common/StringUtil.h"
 #else
+#include <fcntl.h>
 #include <unistd.h>
 #endif
 
@@ -161,10 +162,16 @@ bool IOFile::Sync()
     return false;
 #ifdef _WIN32
   if (0 != _commit(_fileno(m_file)))
+    m_good = false;
+#elif defined(__APPLE__)
+  // Flush both OS page cache and NVMe/APFS drive cache on sudden 0% battery power loss.
+  const int fd = fileno(m_file);
+  if (fcntl(fd, F_FULLFSYNC) != 0 && fsync(fd) != 0)
+    m_good = false;
 #else
   if (0 != fsync(fileno(m_file)))
-#endif
     m_good = false;
+#endif
 
   return m_good;
 }

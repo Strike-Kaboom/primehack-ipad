@@ -11,6 +11,8 @@ public:
   void run_mod(Game game, Region region) override;
   bool init_mod(Game game, Region region) override;
   void on_state_change(ModState old_state) override;
+  void on_savestate_stash() override { on_state_change(ModState::ENABLED); }
+  void on_savestate_restore() override { on_state_change(ModState::DISABLED); }
   // PrimeHack for iPad: reset saved collision mask and control state on game change/shutdown.
   void on_reset() override {
     has_saved_matexclude = false;

@@ -243,9 +243,9 @@ static void ConvertTexture_R8G8B8(VideoCommon::CustomTextureData::ArraySlice::Le
   {
     for (u32 x = 0; x < level->row_length; x++)
     {
-      // This is BGR in memory.
-      u32 val;
-      std::memcpy(&val, rgb_data_ptr, sizeof(val));
+      // This is BGR in memory. Read exactly 3 bytes so the last pixel never over-reads 1 byte.
+      u32 val = static_cast<u32>(rgb_data_ptr[0]) | (static_cast<u32>(rgb_data_ptr[1]) << 8) |
+                (static_cast<u32>(rgb_data_ptr[2]) << 16);
       val = ((val & 0x0000FF00) | ((val >> 16) & 0xFF) | ((val << 16) & 0xFF0000)) | 0xFF000000;
       std::memcpy(data_ptr, &val, sizeof(u32));
       data_ptr += sizeof(u32);

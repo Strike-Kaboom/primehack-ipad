@@ -274,8 +274,9 @@ static void handle_wiimote_IR(Core::CPUThreadGuard const& guard, u32 x_address,
   const double dx = GetHorizontalAxis(), dy = GetVerticalAxis();
   float cursor_sensitivity_conv = prime::GetCursorSensitivity() / 10000.f;
   // Ironically name is backwards, the sensitivity technically scales up as the window gets larger
-  // since we send normalized coordinates
-  if (!prime::ScaleCursorSensitivity()) {
+  // since we send normalized coordinates. Only apply the 640/width divisor for desktop raw mouse
+  // deltas; in ControllerMode() stick axes are bounded by sensitivity independent of Retina DPI.
+  if (!prime::ScaleCursorSensitivity() && !prime::ControllerMode()) {
     cursor_sensitivity_conv *= (kInternalWidth / unstretched_w);
   }
 

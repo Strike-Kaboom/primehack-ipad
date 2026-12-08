@@ -151,9 +151,16 @@ void FifoManager::EmulatorState(bool running)
 {
   m_emu_running_state.Set(running);
   if (running)
+  {
     m_gpu_mainloop.Wakeup();
+  }
   else
+  {
     m_gpu_mainloop.AllowSleep();
+    // Unblock any CPU thread waiting in WaitForGpuThread() during Dual-Core SyncGPU stop so
+    // Core::Stop() -> CPU::Stop() cannot deadlock before ExitGpuLoop() runs on the CPU thread.
+    m_sync_wakeup_event.Set();
+  }
 }
 
 void FifoManager::SyncGPU(SyncGPUReason reason, bool may_move_read_ptr)
@@ -625,6 +632,8 @@ int FifoManager::WaitForGpuThread(int ticks)
   // Wait for GPU
   if (now >= m_config_sync_gpu_max_distance)
   {
+    if (!m_emu_running_state.IsSet() || !m_gpu_mainloop.IsRunning())
+      return GPU_TIME_SLOT_SIZE;
     // Wake the GPU thread before waiting: if it just finished draining and is
     // transitioning STATE_LAST_EXECUTION -> STATE_SLEEPING after our IsDone()
     // check, Wakeup() prevents a lost-wakeup 100 ms stall in BlockingLoop.

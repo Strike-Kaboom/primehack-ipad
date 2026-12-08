@@ -92,7 +92,7 @@ public:
   void Initialize();
   void Shutdown();
 
-  void Reset();
+  void Reset(bool restart_worker_threads = true);
 
   // Request that an asset be reloaded
   void MarkAssetDirty(const CustomAssetLibrary::AssetID& asset_id);

@@ -93,9 +93,13 @@ void CustomAssetLoader::WorkerThreadRun(u32 thread_index)
     auto* const item = m_assets_to_load.front();
     m_assets_to_load.pop_front();
 
-    // Make sure another thread isn't loading this handle.
-    if (!m_handles_in_progress.insert(item->GetHandle()).second)
+    // Make sure another thread isn't loading this handle or already finished loading it before
+    // Manager drains TakeLoadResults().
+    if (m_handles_loaded.contains(item->GetHandle()) ||
+        !m_handles_in_progress.insert(item->GetHandle()).second)
+    {
       continue;
+    }
 
     load_lock.unlock();
 
@@ -120,13 +124,16 @@ void CustomAssetLoader::WorkerThreadRun(u32 thread_index)
       std::erase(m_assets_to_load, item);
     }
 
+    m_handles_loaded.insert(item->GetHandle());
     m_handles_in_progress.erase(item->GetHandle());
   }
 }
 
 auto CustomAssetLoader::TakeLoadResults() -> LoadResults
 {
+  std::lock_guard to_load_guard(m_assets_to_load_lock);
   std::lock_guard guard(m_assets_loaded_lock);
+  m_handles_loaded.clear();
   return {std::move(m_asset_handles_loaded), m_change_in_memory.exchange(0)};
 }
 
@@ -150,6 +157,8 @@ void CustomAssetLoader::Reset(bool restart_worker_threads)
 
   m_assets_to_load.clear();
   m_asset_handles_loaded.clear();
+  m_handles_in_progress.clear();
+  m_handles_loaded.clear();
   m_allowed_memory = 0;
   m_change_in_memory = 0;
 
@@ -167,6 +176,8 @@ auto CustomAssetLoader::QuiesceAndReset() -> LoadResults
   LoadResults drained{std::move(m_asset_handles_loaded), m_change_in_memory.exchange(0)};
   m_assets_to_load.clear();
   m_asset_handles_loaded.clear();
+  m_handles_in_progress.clear();
+  m_handles_loaded.clear();
   m_allowed_memory = 0;
 
   if (worker_thread_count > 0)

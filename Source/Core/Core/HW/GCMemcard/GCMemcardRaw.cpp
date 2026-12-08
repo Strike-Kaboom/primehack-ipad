@@ -174,9 +174,12 @@ void MemoryCard::FlushThread()
 
     if (!WriteToDisk())
     {
-      // Exit the flushing thread - further flushes will be ignored unless
-      // the thread is recreated.
-      return;
+      if (do_exit)
+        return;
+      // Preserve dirty state and keep the flush thread alive so a transient write failure
+      // retries on the next interval or background FlushNow() instead of silently disabling saves.
+      m_dirty.Set();
+      continue;
     }
 
     if (do_exit)
@@ -248,7 +251,12 @@ void MemoryCard::ClearAll()
 
 void MemoryCard::DoState(PointerWrap& p)
 {
-  p.Do(m_card_slot);
-  p.Do(m_memory_card_size);
-  p.DoArray(&m_memcard_data[0], m_memory_card_size);
+  {
+    std::unique_lock l(m_flush_mutex);
+    p.Do(m_card_slot);
+    p.Do(m_memory_card_size);
+    p.DoArray(&m_memcard_data[0], m_memory_card_size);
+  }
+  if (p.IsReadMode())
+    MakeDirty();
 }

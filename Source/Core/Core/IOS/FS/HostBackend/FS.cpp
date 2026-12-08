@@ -230,7 +230,10 @@ void HostFileSystem::SaveFst()
     }
   }
   if (!File::Rename(temp_path, dest_path))
+  {
+    File::Delete(temp_path, File::IfAbsentBehavior::NoConsoleWarning);
     PanicAlertFmt("IOS_FS: Failed to rename temporary FST file");
+  }
 }
 
 HostFileSystem::FstEntry* HostFileSystem::GetFstEntryForPath(const std::string& path)
@@ -515,13 +518,19 @@ ResultCode HostFileSystem::Rename(Uid uid, Gid gid, const std::string& old_path,
   const std::string& host_old_path = host_old_info.host_path;
   const std::string& host_new_path = host_new_info.host_path;
 
-  // If there is already something of the same type at the new path, delete it.
+  // If there is already something of the same type at the new path, delete it (on POSIX/APFS,
+  // File::Rename atomically replaces an existing regular file without creating a gap where the
+  // old save is unlinked before the new one takes its place).
   if (File::Exists(host_new_path))
   {
     const bool old_is_file = File::IsFile(host_old_path);
     const bool new_is_file = File::IsFile(host_new_path);
     if (old_is_file && new_is_file)
+    {
+#ifdef _WIN32
       File::Delete(host_new_path);
+#endif
+    }
     else if (!old_is_file && !new_is_file)
       File::DeleteDirRecursively(host_new_path);
     else

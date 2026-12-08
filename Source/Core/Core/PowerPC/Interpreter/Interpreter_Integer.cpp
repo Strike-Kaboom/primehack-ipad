@@ -471,7 +471,8 @@ void Interpreter::addmex(Interpreter& interpreter, UGeckoInstruction inst)
   const u32 result = a + b + carry;
 
   ppc_state.gpr[inst.RD] = result;
-  ppc_state.SetCarry(Helper_Carry(a, carry - 1));
+  // 33-bit unsigned sum: a + 0xFFFFFFFF + carry overflows iff a != 0 || carry != 0.
+  ppc_state.SetCarry(a != 0 || carry != 0);
 
   if (inst.OE)
     ppc_state.SetXER_OV(HasAddOverflowed(a, b, result));
@@ -663,7 +664,8 @@ void Interpreter::subfmex(Interpreter& interpreter, UGeckoInstruction inst)
   const u32 result = a + b + carry;
 
   ppc_state.gpr[inst.RD] = result;
-  ppc_state.SetCarry(Helper_Carry(a, carry - 1));
+  // 33-bit unsigned sum: a + 0xFFFFFFFF + carry overflows iff a != 0 || carry != 0.
+  ppc_state.SetCarry(a != 0 || carry != 0);
 
   if (inst.OE)
     ppc_state.SetXER_OV(HasAddOverflowed(a, b, result));

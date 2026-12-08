@@ -53,6 +53,7 @@ public:
 
   void Flush() override;
   void WaitForGPUIdle() override;
+  void WaitForGPUIdleForBackground() override;
   void OnConfigChanged(u32 bits) override;
 
   void ClearRegion(const MathUtil::Rectangle<int>& target_rc, bool color_enable, bool alpha_enable,
