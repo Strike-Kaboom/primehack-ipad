@@ -14,34 +14,33 @@ enum RumbleTest {
     var controllersTestedCount = 0
     var deviceTested = false
     for controller in GCController.controllers() {
-      guard let haptics = controller.haptics, let engine = haptics.createEngine(withLocality: .default) else { continue }
-      do {
-        try engine.start()
-        let pattern = try CHHapticPattern(events: [
-          CHHapticEvent(eventType: .hapticTransient, parameters: [
-            CHHapticEventParameter(parameterID: .hapticIntensity, value: 0.9 * strength),
-            CHHapticEventParameter(parameterID: .hapticSharpness, value: 0.8),
-          ], relativeTime: 0),
-        ], parameters: [])
-        let player = try engine.makePlayer(with: pattern)
-        try player.start(atTime: 0)
-        controllersTestedCount += 1
-      } catch {}
+      guard controller.haptics != nil else { continue }
+      // Route through Motor's serialized HapticsQueue engine so test pulses never get torn down
+      // prematurely by ARC or contend with live DualSense haptics.
+      PrimeHackBridge.playControllerHapticCue(controller, intensity: 0.9 * strength, sharpness: 0.8)
+      controllersTestedCount += 1
     }
     if CHHapticEngine.capabilitiesForHardware().supportsHaptics {
-      do {
-        let engine = try CHHapticEngine()
-        try engine.start()
-        let pattern = try CHHapticPattern(events: [
-          CHHapticEvent(eventType: .hapticTransient, parameters: [
-            CHHapticEventParameter(parameterID: .hapticIntensity, value: 1.0 * strength),
-            CHHapticEventParameter(parameterID: .hapticSharpness, value: 1.0),
-          ], relativeTime: 0),
-        ], parameters: [])
-        let player = try engine.makePlayer(with: pattern)
-        try player.start(atTime: 0)
-        deviceTested = true
-      } catch {}
+      deviceTested = true
+      DispatchQueue.global(qos: .userInitiated).async {
+        do {
+          let engine = try CHHapticEngine()
+          try engine.start()
+          let pattern = try CHHapticPattern(events: [
+            CHHapticEvent(eventType: .hapticTransient, parameters: [
+              CHHapticEventParameter(parameterID: .hapticIntensity, value: 1.0 * strength),
+              CHHapticEventParameter(parameterID: .hapticSharpness, value: 1.0),
+            ], relativeTime: 0),
+          ], parameters: [])
+          let player = try engine.makePlayer(with: pattern)
+          try player.start(atTime: 0)
+          // Retain engine + player past the transient before stopping so ARC does not cancel it.
+          DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + 0.4) {
+            _ = player
+            engine.stop(completionHandler: nil)
+          }
+        } catch {}
+      }
     }
     let message: String
     if controllersTestedCount > 0 && deviceTested {

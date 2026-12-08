@@ -30,39 +30,45 @@ public final class BootWatchdog: NSObject {
     UserDefaults.standard.bool(forKey: inFlightKey)
   }
 
+  private static let lock = NSLock()
+  private static var armGeneration: UInt64 = 0
+
   /// Call immediately before issuing a resume/boot-into-state load — the step
   /// that has actually caused hangs (a bad auto-state). `synchronize()` so the
   /// marker reaches disk even if the process is about to hang or get killed.
   @objc public static func armBeforeBoot() {
+    lock.lock()
+    armGeneration &+= 1
     let defaults = UserDefaults.standard
     defaults.set(true, forKey: inFlightKey)
     defaults.synchronize()
+    lock.unlock()
   }
 
   /// Call on a clean exit (`TVEmulationBridge.stop`) or once the boot has been
   /// confirmed alive (`clearAfterLivenessWindow`). Either is proof the load did
   /// not take the app down.
   @objc public static func clear() {
+    lock.lock()
+    armGeneration &+= 1
     let defaults = UserDefaults.standard
     defaults.removeObject(forKey: inFlightKey)
     defaults.synchronize()
+    lock.unlock()
   }
 
-  /// Best-effort "we got past the risky load" signal. There is no lower-level
-  /// "first frame presented" hook to clear on precisely (that would mean
-  /// instrumenting the Metal presenter — see the CLAUDE.md Metal rendering
-  /// gotchas), so this approximates it with a liveness window: if the main run
-  /// loop is still alive to run this closure after `seconds`, the app did not
-  /// freeze outright. A genuine crash or a main-thread deadlock (including one
-  /// caused by the emulation thread holding a lock the main thread waits on —
-  /// see the `@synchronized(self)` gotcha in CLAUDE.md) leaves the marker set,
-  /// which is exactly the case the next launch needs to see. Not caught: a hang
-  /// confined to the emulation thread alone that never blocks the main thread or
-  /// crashes the process — a narrower failure mode than the "app won't come back
-  /// up" loop this watchdog exists for.
   @objc public static func clearAfterLivenessWindow(seconds: TimeInterval = 3.0) {
+    lock.lock()
+    let gen = armGeneration
+    lock.unlock()
     DispatchQueue.main.asyncAfter(deadline: .now() + seconds) {
-      clear()
+      lock.lock()
+      defer { lock.unlock() }
+      guard armGeneration == gen else { return }
+      armGeneration &+= 1
+      let defaults = UserDefaults.standard
+      defaults.removeObject(forKey: inFlightKey)
+      defaults.synchronize()
     }
   }
 }

@@ -131,9 +131,9 @@ jobs:
           path: |
             build
             build-iphoneos-Release
-          key: dolphin-core-ios-${{ runner.os }}-${{ github.sha }}
+          key: dolphin-core-ios-${{ runner.os }}-${{ env.XCODE_VERSION }}-${{ inputs.pgo == 'off' && 'nopgo' || 'pgo' }}-${{ github.sha }}
           restore-keys: |
-            dolphin-core-ios-${{ runner.os }}-
+            dolphin-core-ios-${{ runner.os }}-${{ env.XCODE_VERSION }}-${{ inputs.pgo == 'off' && 'nopgo' || 'pgo' }}-
 
       # Profile-guided optimisation (iCube's own plumbing: BuildiOSXCFramework.py, docs/PGO.md).
       # A recording build writes .profraw files into Files > On My iPad > iCube > Software > pgo
@@ -171,11 +171,12 @@ jobs:
           set -euo pipefail
           cached_sha="${MATCHED_CACHE_KEY##*-}"
           if [ "${DOL_PGO:-}" != "generate" ] \
+             && [ "${DOL_PGO:-}" != "off" ] \
              && [ -d build/xcframework/PVlibDolphin.xcframework ] \
              && [ -d build/xcframework/PVlibDolphin-ios.framework ] \
              && [[ "$cached_sha" =~ ^[0-9a-f]{40}$ ]] \
              && git cat-file -e "${cached_sha}^{commit}" 2>/dev/null \
-             && git diff --quiet "$cached_sha" HEAD -- CMakeLists.txt BuildiOSXCFramework.py Source/Core Externals Data Languages pgo; then
+             && git diff --quiet "$cached_sha" HEAD -- CMakeLists.txt CMake BuildiOSXCFramework.py Source/CMakeLists.txt Source/Core Source/iOS/Library Externals Data Languages pgo; then
             echo "Core inputs unchanged since cached commit ${cached_sha::8}: reusing prebuilt PVlibDolphin.xcframework."
             touch build/xcframework/PVlibDolphin-ios.framework/PVlibDolphin-ios || true
             ls -d build/xcframework/*
@@ -207,7 +208,7 @@ jobs:
           path: |
             build
             build-iphoneos-Release
-          key: dolphin-core-ios-${{ runner.os }}-${{ github.sha }}
+          key: dolphin-core-ios-${{ runner.os }}-${{ env.XCODE_VERSION }}-${{ inputs.pgo == 'off' && 'nopgo' || 'pgo' }}-${{ github.sha }}
 
       - name: Install Tuist ${{ env.TUIST_VERSION }}
         run: |

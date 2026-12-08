@@ -99,7 +99,15 @@ enum KeepAwake {
     if Thread.isMainThread {
       apply(disabled, count)
     } else {
-      DispatchQueue.main.async { apply(disabled, count) }
+      // Re-read the latest state under lock on the main thread so an earlier off-main update
+      // cannot overwrite a newer synchronous main-thread acquire/release.
+      DispatchQueue.main.async {
+        lock.lock()
+        let latestDisabled = reasonCounts.keys.contains { !suspendedReasons.contains($0) }
+        let latestCount = reasonCounts.values.reduce(0, +)
+        lock.unlock()
+        apply(latestDisabled, latestCount)
+      }
     }
   }
 
@@ -187,10 +195,17 @@ final class DebugServerManager: NSObject {
     #endif
   }
 
+  private var isStarting = false
+  private var keepAwakeAcquired = false
+  private var startGeneration: UInt64 = 0
+
   /// Start the server. No-op unless permitted (see `isEnabled`).
   @objc func start() {
     guard isEnabled else { return }
-    guard !isRunning else { return }
+    guard !isRunning && !isStarting else { return }
+    isStarting = true
+    startGeneration &+= 1
+    let gen = startGeneration
     if !routesRegistered {
       routesRegistered = true
       server.webSocketHandler = { path, socket in
@@ -206,6 +221,10 @@ final class DebugServerManager: NSObject {
         Task { @MainActor in
           guard let self else { return }
           self.isRunning = false
+          if self.keepAwakeAcquired {
+            self.keepAwakeAcquired = false
+            KeepAwake.release(.debugServer)
+          }
           try? await Task.sleep(for: .seconds(1))
           self.start()
         }
@@ -214,10 +233,18 @@ final class DebugServerManager: NSObject {
     Task {
       do {
         try await server.start()
+        guard self.startGeneration == gen, self.isStarting else {
+          self.server.stop()
+          return
+        }
+        self.isStarting = false
         self.isRunning = true
         // A remote session drives the app with no touches, so the phone would otherwise
         // auto-lock and iOS would suspend the app out from under the test.
-        KeepAwake.acquire(.debugServer)
+        if !self.keepAwakeAcquired {
+          self.keepAwakeAcquired = true
+          KeepAwake.acquire(.debugServer)
+        }
         self.serverURL = self.server.serverURL?.absoluteString ?? "http://127.0.0.1:\(Self.port)/"
         if self.server.allowsNonLoopbackClients {
           // Say the LAN address, because that is the one that will actually work:
@@ -230,18 +257,26 @@ final class DebugServerManager: NSObject {
           NSLog("[DebugServer] listening on \(self.serverURL) (loopback only; iproxy to reach over USB)")
         }
       } catch {
-        self.isRunning = false
+        if self.startGeneration == gen {
+          self.isStarting = false
+          self.isRunning = false
+        }
         NSLog("[DebugServer] failed to start: \(error.localizedDescription)")
       }
     }
   }
 
   @objc func stop() {
-    guard isRunning else { return }
+    guard isRunning || isStarting else { return }
+    startGeneration &+= 1
     DebugEventBus.shared.stopProducers()
     server.stop()
+    isStarting = false
     isRunning = false
-    KeepAwake.release(.debugServer)
+    if keepAwakeAcquired {
+      keepAwakeAcquired = false
+      KeepAwake.release(.debugServer)
+    }
     serverURL = ""
   }
 }

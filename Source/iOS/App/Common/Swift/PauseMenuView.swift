@@ -999,10 +999,13 @@ internal struct PauseMenuView: View {
       quickSave: quick.save,
       quickLoad: quick.load,
       undoLoad: {
-        TVEmulationBridge.undoLoadState()
-        canUndoLoadState = TVEmulationBridge.canUndoLoadState()
-        EmulationToast.post(L("Restored state before load"))
-        resumeAndClose()
+        TVEmulationBridge.undoLoadState { restored in
+          canUndoLoadState = TVEmulationBridge.canUndoLoadState()
+          if restored {
+            EmulationToast.post(L("Restored state before load"))
+            resumeAndClose()
+          }
+        }
       },
       screenshot: {
         switch QuickScreenshot.saveFromPausePreview() {

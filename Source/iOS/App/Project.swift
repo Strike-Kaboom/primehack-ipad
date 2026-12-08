@@ -241,25 +241,8 @@ let preScripts: [TargetScript] = [
 // breaks a build (e.g. CI without sentry-cli or network).
 let uploadDsymScript: TargetScript = .post(
     script: """
-    # This script is responsible for uploading debug symbols and source context for Sentry.
-    if [[ "${CONFIGURATION:-}" == Debug* && "${ICUBE_FAST_DEV:-}" == "1" ]]; then
-      echo "note: fast DEV skips symbol upload; archive/release upload remains enabled"
-      exit 0
-    fi
-    if [[ "$(uname -m)" == arm64 ]]; then
-      export PATH="/opt/homebrew/bin:$PATH"
-    fi
-
-    if which sentry-cli >/dev/null; then
-      export SENTRY_ORG=provenance-emu
-      export SENTRY_PROJECT=icube
-      ERROR=$(sentry-cli debug-files upload --include-sources "$DWARF_DSYM_FOLDER_PATH" 2>&1 >/dev/null)
-      if [ ! $? -eq 0 ]; then
-        echo "warning: sentry-cli - $ERROR"
-      fi
-    else
-      echo "warning: sentry-cli not installed, download from https://github.com/getsentry/sentry-cli/releases"
-    fi
+    # PrimeHack for iPad: Sentry telemetry and dSYM upload are disabled on this fork.
+    exit 0
     """,
     name: "Upload Debug Symbols to Sentry",
     inputPaths: [
@@ -495,7 +478,7 @@ let iCube = Target.target(
             // and Bluetooth controllers are polled twice as often. "Entertainment" never qualified.
             "INFOPLIST_KEY_LSApplicationCategoryType": "public.app-category.games",
             "INFOPLIST_KEY_LSSupportsOpeningDocumentsInPlace": "YES",
-            "INFOPLIST_KEY_NSLocalNetworkUsageDescription": "iCube uses your local network to discover DSU controllers, to share your library with nearby devices, and to hand a game off to another device. Transfers between devices are not encrypted.",
+            "INFOPLIST_KEY_NSLocalNetworkUsageDescription": "PrimeHack uses your local network to discover DSU controllers, to share your library with nearby devices, and to hand a game off to another device. Transfers between devices are not encrypted.",
             "INFOPLIST_KEY_NSPhotoLibraryAddUsageDescription": "Used to save gameplay clips you record with Instant Replay.",
             "INFOPLIST_KEY_NSSupportsLiveActivities": "YES",
             "INFOPLIST_KEY_NSSupportsLiveActivitiesFrequentUpdates": "YES",

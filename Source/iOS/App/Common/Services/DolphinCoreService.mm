@@ -363,21 +363,21 @@ static inline void SetBaseIfUnspecified(const Config::Info<T>& info, const T& va
   auto gate = std::make_shared<CancelGate>();
   dispatch_semaphore_t snapshotDone = dispatch_semaphore_create(0);
   dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
-    // Note: shouldCancel is checked twice (before and inside CPUThreadGuard). Record commitment
-    // only on the second check (inside CPUThreadGuard) by counting checks.
-    __block int checkCount = 0;
-    const BOOL saved = [TVEmulationBridge saveResumeStateKeepingGameRunningWithSnapshotSignal:^{
-      dispatch_semaphore_signal(snapshotDone);
-    }
-                                                                                 shouldCancel:^BOOL {
-      std::lock_guard<std::mutex> lk(gate->mutex);
-      ++checkCount;
-      if (gate->cancel_requested)
-        return YES;
-      if (checkCount >= 2)
-        gate->capture_committed = true;
-      return NO;
-    }];
+    const BOOL saved = [TVEmulationBridge
+        saveResumeStateKeepingGameRunningWithSnapshotSignal:^{
+          dispatch_semaphore_signal(snapshotDone);
+        }
+                                           tryCommitCapture:^BOOL {
+                                             std::lock_guard<std::mutex> lk(gate->mutex);
+                                             if (gate->cancel_requested)
+                                               return NO;
+                                             gate->capture_committed = true;
+                                             return YES;
+                                           }
+                                               shouldCancel:^BOOL {
+                                                 std::lock_guard<std::mutex> lk(gate->mutex);
+                                                 return gate->cancel_requested ? YES : NO;
+                                               }];
     if (saved)
       s_resumeSavedSinceActive.store(true, std::memory_order_release);
     s_resumeSaveInFlight.store(false, std::memory_order_release);
@@ -397,6 +397,7 @@ static inline void SetBaseIfUnspecified(const Config::Info<T>& info, const T& va
       gate->cancel_requested = true;
       waitDrain = gate->capture_committed;
     }
+    [TVEmulationBridge notifyResumeSnapshotCancel];
     if (waitDrain)
     {
       dispatch_semaphore_wait(snapshotDone,

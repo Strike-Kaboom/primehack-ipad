@@ -84,6 +84,8 @@ typedef NS_ENUM(NSInteger, TVDiscChangeResult) {
 + (void)loadStateFromSlot:(NSInteger)slot;
 + (BOOL)canUndoLoadState;
 + (void)undoLoadState;
++ (void)undoLoadStateWithCompletion:(nullable void (^)(BOOL restored))completion NS_SWIFT_NAME(undoLoadState(completion:));
++ (void)flushUnsavedData;
 
 // Save-state identity / paths.
 // Authoritative values from the core, used by the Swift save-manager to name
@@ -122,6 +124,10 @@ typedef NS_ENUM(NSInteger, TVDiscChangeResult) {
 /// `shouldCancel` returns YES before State::SaveAsWithResult begins.
 + (BOOL)saveResumeStateKeepingGameRunningWithSnapshotSignal:(nullable void (^)(void))onSnapshotCaptured
                                                shouldCancel:(nullable BOOL (^)(void))shouldCancel;
++ (BOOL)saveResumeStateKeepingGameRunningWithSnapshotSignal:(nullable void (^)(void))onSnapshotCaptured
+                                           tryCommitCapture:(nullable BOOL (^)(void))tryCommitCapture
+                                               shouldCancel:(nullable BOOL (^)(void))shouldCancel;
++ (void)notifyResumeSnapshotCancel;
 /// Call once per boot, after the boot's resume decision was made and any state load it needs was
 /// requested. Until the core has worked through those requests, saveResumeStateKeepingGameRunning
 /// refuses: a save taken between boot and the resume load would replace the state about to be

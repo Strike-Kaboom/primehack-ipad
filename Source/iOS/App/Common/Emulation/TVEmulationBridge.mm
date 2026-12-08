@@ -20,9 +20,13 @@
 #include <atomic>
 #include <chrono>
 #include <condition_variable>
+#include <future>
+#include <memory>
 #include <mutex>
 #include <cerrno>
+#include <fcntl.h>
 #include <sys/stat.h>
+#include <unistd.h>
 #include "Core/HW/ProcessorInterface.h"
 #include "Core/HW/DVD/DVDInterface.h"
 #include "DiscIO/VolumeDisc.h"
@@ -38,6 +42,7 @@
 #include "Core/Config/MainSettings.h"
 #include "Core/Config/GraphicsSettings.h"
 #include "Common/Config/Config.h"
+#include "VideoCommon/AbstractGfx.h"
 #include "VideoCommon/Present.h"
 #include "VideoCommon/FramebufferManager.h"
 #include "VideoCommon/FrameDumper.h"
@@ -132,6 +137,11 @@ static constexpr double kUndoLoadMaxAgeSeconds = 600.0;
 static void RecordUserLoadSession(uint64_t session) {
   s_userLoadTime.store(CACurrentMediaTime(), std::memory_order_relaxed);
   s_userLoadSession.store(session, std::memory_order_release);
+}
+
+static void ClearUserLoadSession() {
+  s_userLoadTime.store(0.0, std::memory_order_relaxed);
+  s_userLoadSession.store(0, std::memory_order_release);
 }
 
 static bool IsUserLoadUndoValid() {
@@ -238,10 +248,17 @@ static bool IsHistoryPathForGame(NSString* path, NSString* gameID) {
   return CurrentStateSessionIdentifier();
 }
 
+namespace {
+struct InFlightResumeSave {
+  bool snapshot_captured = false;
+  std::shared_future<bool> disk_result;
+};
+}  // namespace
+
 static std::mutex s_resumeSnapshotMutex;
 static std::condition_variable s_resumeSnapshotCV;
 static bool s_resumeSnapshotActive = false;
-static uint64_t s_resumeSnapshotCompletedSeq = 0;
+static std::shared_ptr<InFlightResumeSave> s_inFlightResumeSave;
 
 namespace {
 struct ResumeSnapshotActiveScope {
@@ -252,10 +269,22 @@ struct ResumeSnapshotActiveScope {
     released = true;
     std::lock_guard<std::mutex> lk(s_resumeSnapshotMutex);
     s_resumeSnapshotActive = false;
+    s_inFlightResumeSave.reset();
     s_resumeSnapshotCV.notify_all();
   }
   ~ResumeSnapshotActiveScope() { Release(); }
 };
+
+static bool SyncFilePathToDisk(const char* path) {
+  if (!path || path[0] == '\0')
+    return false;
+  const int fd = open(path, O_RDONLY);
+  if (fd < 0)
+    return false;
+  const bool ok = (fcntl(fd, F_FULLFSYNC) == 0 || fsync(fd) == 0);
+  close(fd);
+  return ok;
+}
 }  // namespace
 
 + (BOOL)stopForUserWithSavedStatePath:(NSString*)savedStatePath expectedGameID:(NSString*)expectedGameID expectedSessionIdentifier:(uint64_t)session {
@@ -278,7 +307,8 @@ struct ResumeSnapshotActiveScope {
   NSString* temporary = nil;
   if (autoPath.length > 0 && savedStatePath.length > 0 && ![savedStatePath isEqualToString:autoPath]) {
     temporary = [autoPath stringByAppendingFormat:@".%@.tmp", NSUUID.UUID.UUIDString];
-    if (!File::CopyRegularFile(savedStatePath.fileSystemRepresentation, temporary.fileSystemRepresentation)) {
+    if (!File::CopyRegularFile(savedStatePath.fileSystemRepresentation, temporary.fileSystemRepresentation) ||
+        !SyncFilePathToDisk(temporary.fileSystemRepresentation)) {
       if (File::Exists(temporary.fileSystemRepresentation))
         File::Delete(temporary.fileSystemRepresentation);
       return NO;
@@ -538,9 +568,17 @@ static void RunPauseRequestAsync(Core::State from, Core::State to) {
   int s = (int)slot;
   Core::QueueHostJob([s](Core::System& system) {
     // Checked when the job runs, not when it is queued: the core may still be booting then.
-    if (StateOperationAllowed(system, "slot load")) {
-      RecordUserLoadSession(CurrentStateSessionIdentifier());
-      State::Load(system, s);
+    if (!StateOperationAllowed(system, "slot load"))
+      return;
+    const uint64_t session = CurrentStateSessionIdentifier();
+    NSString* slotPath = [TVEmulationBridge stateFilePathForSlot:s];
+    if (slotPath.length == 0)
+      return;
+    const Core::CPUThreadGuard guard(system);
+    if (!StateOperationAllowed(system, "slot load") || session != CurrentStateSessionIdentifier())
+      return;
+    if (State::LoadAsAndWait(system, std::string(slotPath.fileSystemRepresentation))) {
+      RecordUserLoadSession(session);
     }
   });
 }
@@ -635,8 +673,16 @@ static std::atomic<uint64_t> s_resumeSettledSession{0};
           Core::GetState(sys) == Core::State::Paused) {
         // Core::SetState(Paused) only sets s_stepping on the CPU thread; briefly acquiring
         // CPUThreadGuard while already Paused runs Fifo::PauseAndLock() to drain and park the
-        // Dual-Core GPU thread and leaves both paused on unlock.
+        // Dual-Core GPU thread. Re-verify all guards INSIDE CPUThreadGuard so concurrent stop or
+        // foreground resume cannot UAF g_gfx or freeze foreground rendering.
         const Core::CPUThreadGuard guard(sys);
+        if (!timedOut->load(std::memory_order_acquire) &&
+            generation == s_pauseRequestGeneration.load() && Core::IsRunning(sys) &&
+            Core::GetState(sys) == Core::State::Paused) {
+          SetVideoAppInBackground(true);
+          if (g_gfx)
+            g_gfx->WaitForGPUIdleForBackground();
+        }
       }
       dispatch_semaphore_signal(settled);
     });
@@ -658,13 +704,33 @@ static std::atomic<uint64_t> s_resumeSettledSession{0};
   });
 }
 
++ (void)notifyResumeSnapshotCancel {
+  std::lock_guard<std::mutex> lk(s_resumeSnapshotMutex);
+  s_resumeSnapshotCV.notify_all();
+}
+
++ (void)flushUnsavedData {
+  if (Core::IsRunning(Core::System::GetInstance())) {
+    UICommon::FlushUnsavedData();
+  }
+}
+
 + (BOOL)saveResumeStateKeepingGameRunning {
-  return [self saveResumeStateKeepingGameRunningWithSnapshotSignal:nil shouldCancel:nil];
+  return [self saveResumeStateKeepingGameRunningWithSnapshotSignal:nil tryCommitCapture:nil shouldCancel:nil];
 }
 
 + (BOOL)saveResumeStateKeepingGameRunningWithSnapshotSignal:(nullable void (^)(void))onSnapshotCaptured
                                                shouldCancel:(nullable BOOL (^)(void))shouldCancel {
+  return [self saveResumeStateKeepingGameRunningWithSnapshotSignal:onSnapshotCaptured
+                                                  tryCommitCapture:nil
+                                                      shouldCancel:shouldCancel];
+}
+
++ (BOOL)saveResumeStateKeepingGameRunningWithSnapshotSignal:(nullable void (^)(void))onSnapshotCaptured
+                                           tryCommitCapture:(nullable BOOL (^)(void))tryCommitCapture
+                                               shouldCancel:(nullable BOOL (^)(void))shouldCancel {
   void (^copiedSignal)(void) = [onSnapshotCaptured copy];
+  BOOL (^copiedTryCommit)(void) = [tryCommitCapture copy];
   auto signalOnce = [signaled = false, copiedSignal]() mutable {
     if (!signaled) {
       signaled = true;
@@ -681,6 +747,7 @@ static std::atomic<uint64_t> s_resumeSettledSession{0};
     return NO;
   }
 
+  std::shared_ptr<InFlightResumeSave> inFlight;
   {
     std::unique_lock<std::mutex> lk(s_resumeSnapshotMutex);
     if (s_resumeSnapshotActive) {
@@ -688,13 +755,17 @@ static std::atomic<uint64_t> s_resumeSettledSession{0};
         // Periodic or battery checkpoint while another .auto snapshot is already capturing: skip.
         return NO;
       }
-      const uint64_t seqBefore = s_resumeSnapshotCompletedSeq;
+      auto existing = s_inFlightResumeSave;
       s_resumeSnapshotCV.wait_for(lk, std::chrono::milliseconds(600), [&] {
-        return !s_resumeSnapshotActive || (shouldCancel && shouldCancel());
+        return !s_resumeSnapshotActive || (existing && existing->snapshot_captured) ||
+               (shouldCancel && shouldCancel());
       });
-      if (!s_resumeSnapshotActive && s_resumeSnapshotCompletedSeq != seqBefore) {
+      if (existing && existing->snapshot_captured && existing->disk_result.valid()) {
+        std::shared_future<bool> sharedDiskResult = existing->disk_result;
+        lk.unlock();
         signalOnce();
-        return YES;
+        // Keep caller's UIBackgroundTask alive until the coalesced disk commit finishes.
+        return sharedDiskResult.get() ? YES : NO;
       }
       if (s_resumeSnapshotActive || (shouldCancel && shouldCancel())) {
         signalOnce();
@@ -702,11 +773,13 @@ static std::atomic<uint64_t> s_resumeSettledSession{0};
       }
     }
     s_resumeSnapshotActive = true;
+    inFlight = std::make_shared<InFlightResumeSave>();
+    s_inFlightResumeSave = inFlight;
   }
 
   ResumeSnapshotActiveScope activeScope;
 
-  std::future<bool> completion;
+  std::shared_future<bool> sharedCompletion;
   {
     const Core::CPUThreadGuard guard(system);
     if ((shouldCancel && shouldCancel()) || !Core::IsRunning(system) ||
@@ -721,15 +794,24 @@ static std::atomic<uint64_t> s_resumeSettledSession{0};
       signalOnce();
       return NO;
     }
-    completion = State::SaveAsWithResult(system, std::string(autoPath.fileSystemRepresentation));
-    if (completion.valid()) {
+    if (copiedTryCommit && !copiedTryCommit()) {
+      activeScope.Release();
+      signalOnce();
+      return NO;
+    }
+    std::future<bool> rawCompletion =
+        State::SaveAsWithResult(system, std::string(autoPath.fileSystemRepresentation));
+    if (rawCompletion.valid()) {
+      sharedCompletion = rawCompletion.share();
       std::lock_guard<std::mutex> lk(s_resumeSnapshotMutex);
-      ++s_resumeSnapshotCompletedSeq;
+      inFlight->disk_result = sharedCompletion;
+      inFlight->snapshot_captured = true;
+      s_resumeSnapshotCV.notify_all();
     }
   } // The CPU/Metal snapshot is captured; waiting for LZ4 + disk never holds the CPU lock.
   activeScope.Release();
   signalOnce();
-  return completion.valid() ? completion.get() : NO;
+  return sharedCompletion.valid() ? (sharedCompletion.get() ? YES : NO) : NO;
 }
 
 + (void)loadStateFromPath:(NSString*)path {
@@ -765,8 +847,9 @@ static std::atomic<uint64_t> s_resumeSettledSession{0};
     if (![CheckedStateSavesPath(pathNow) isEqualToString:pathNow] ||
         ![TVEmulationBridge stateFileIsCompatibleAtPath:pathNow])
       return;
-    RecordUserLoadSession(session);
-    State::LoadAs(system, filename);
+    if (State::LoadAsAndWait(system, filename)) {
+      RecordUserLoadSession(session);
+    }
   });
   return YES;
 }
@@ -815,15 +898,32 @@ static std::atomic<uint64_t> s_resumeSettledSession{0};
 }
 
 + (void)undoLoadState {
-  if (![self canUndoLoadState])
-    return;
-  Core::QueueHostJob([](Core::System& system) {
-    if (!StateOperationAllowed(system, "undo load"))
+  [self undoLoadStateWithCompletion:nil];
+}
+
++ (void)undoLoadStateWithCompletion:(nullable void (^)(BOOL restored))completion {
+  void (^callback)(BOOL) = [completion copy];
+  auto finish = [callback](bool restored) {
+    if (!callback)
       return;
-    const Core::CPUThreadGuard guard(system);
-    if (StateOperationAllowed(system, "undo load") && State::HasUndoLoadState() &&
-        IsUserLoadUndoValid())
-      State::UndoLoadState(system);
+    dispatch_async(dispatch_get_main_queue(), ^{ callback(restored ? YES : NO); });
+  };
+  if (![self canUndoLoadState]) {
+    finish(false);
+    return;
+  }
+  Core::QueueHostJob([finish](Core::System& system) {
+    bool restored = false;
+    if (StateOperationAllowed(system, "undo load")) {
+      const Core::CPUThreadGuard guard(system);
+      if (StateOperationAllowed(system, "undo load") && State::HasUndoLoadState() &&
+          IsUserLoadUndoValid()) {
+        State::UndoLoadState(system);
+        ClearUserLoadSession();
+        restored = true;
+      }
+    }
+    finish(restored);
   });
 }
 

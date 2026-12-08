@@ -43,6 +43,7 @@ struct DSUControllerView: View {
   let onClose: () -> Void
   /// True while the controller screen is on screen (appear to disappear).
   @State private var sessionOpen = false
+  @State private var keepAwakeAcquired = false
   @State private var virtualController: GCVirtualController?
   @State private var showStickFeel = false
   @State private var pointerModeLabel: String = ""
@@ -153,13 +154,19 @@ struct DSUControllerView: View {
         }
         sessionOpen = true
         // The phone is the controller: keep the screen on while it is open.
-        KeepAwake.acquire(.dsuController)
+        if !keepAwakeAcquired {
+          keepAwakeAcquired = true
+          KeepAwake.acquire(.dsuController)
+        }
         startServerIfNeeded()
         enableMotionStreaming()
       }
       .onDisappear {
         sessionOpen = false
-        KeepAwake.release(.dsuController)
+        if keepAwakeAcquired {
+          keepAwakeAcquired = false
+          KeepAwake.release(.dsuController)
+        }
         // Restore default orientation allowances when not using app-level lock
         if !lockLayout {
           OrientationHelper.unlock()

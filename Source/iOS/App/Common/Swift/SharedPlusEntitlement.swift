@@ -128,9 +128,8 @@ final class SharedPlusEntitlement {
 
   func start() {
     guard observation == nil else { return }
-    refreshTimer = Timer.scheduledTimer(withTimeInterval: 60, repeats: true) { _ in
-      NotificationCenter.default.post(name: .sharedPlusEntitlementDidChange, object: nil)
-    }
+    // PrimeHack for iPad: refresh only on foreground activation rather than waking the main thread
+    // every 60 s forever for an upstream keychain entitlement PrimeHack does not use.
     observation = NotificationCenter.default.addObserver(
       forName: NSNotification.Name("UIApplicationDidBecomeActiveNotification"),
       object: nil, queue: .main

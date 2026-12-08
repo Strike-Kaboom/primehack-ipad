@@ -1305,6 +1305,7 @@ static bool HasCurrentRunLayer()
   // ---- Audio ----
   del(Config::MAIN_AUDIO_BACKEND);
   del(Config::MAIN_AUDIO_VOLUME);
+  del(Config::MAIN_AUDIO_MUTED);
   del(Config::MAIN_AUDIO_BUFFER_SIZE);
   del(Config::MAIN_AUDIO_FILL_GAPS);
   del(Config::MAIN_AUDIO_PRESERVE_PITCH);
@@ -1651,8 +1652,16 @@ static NSString* BaseLayerKeyName(const Config::Location& location)
     @"adaptive_clock_speed_threshold",
     @"adaptive_clock_sweep_step",
     @"icube_vertex_loader_mode",
+    @"icube.cirProfile",
     @"gfx_triple_buffering",
     @"gfx_force_scale_one_non_promo",
+    @"gfx_overscan_fullscreen",
+    @"gfx_edr_enabled",
+    @"thermal_auto_enable",
+    @"shader_enabled",
+    @"shader_preset_path",
+    @"shader_flip_vertical",
+    @"shader_precopy_enabled",
     @"ui_frame_cap",
     @"ui_gfx_backend",
     @"fast_forward_speed_percent",
@@ -1686,6 +1695,8 @@ static NSString* BaseLayerKeyName(const Config::Location& location)
       [d removeObjectForKey:key];
     }
   }
+  [[NSNotificationCenter defaultCenter] postNotificationName:@"DOLShaderSettingsDidChange"
+                                                      object:nil];
 }
 
 + (void)resetAllToDefaults {
@@ -1696,6 +1707,14 @@ static NSString* BaseLayerKeyName(const Config::Location& location)
   // RESET vs PRESERVE split.
   [DOLConfigBridge resetGameplayConfigKeys];
   [DOLConfigBridge resetGameplayUserDefaults];
+  // If resetting mid-game and Adaptive Clock's default is ON, restart its controller after
+  // resetGameplayUserDefaults cleared stale CurrentRun overrides and learned baselines.
+  if (Core::IsRunning(Core::System::GetInstance()) &&
+      [[NSUserDefaults standardUserDefaults] boolForKey:@"adaptive_clock_enable"]) {
+    [[EmulationCoordinator shared] setAdaptiveClockEnabled:YES];
+  }
+  // Apply reset volume/mute immediately to the live sound stream.
+  ICubeUpdateAudioVolumeAsync();
   // Re-apply audio session category since mute-switch and MixWithOthers keys were reset.
   [[AudioSessionManager shared] setSessionCategory];
   // Persist Base layer to disk; defaults remain for the cleared keys.

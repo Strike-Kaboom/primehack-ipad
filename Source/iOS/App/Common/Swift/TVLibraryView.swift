@@ -618,7 +618,9 @@ struct TVLibraryView: View {
 
   @ViewBuilder
   private var navigationContent: some View {
-    mainContent
+    // PrimeHack for iPad: type-erase across TVLibraryView's cold-launch generic chains to preserve
+    // large main-thread stack headroom on iPadOS 27.2+.
+    AnyView(mainContent)
 #if os(iOS) || targetEnvironment(macCatalyst)
       .onDrop(of: [UTType.fileURL], isTargeted: $dropTargeted) { providers in
         handleDrop(providers: providers)
@@ -728,7 +730,7 @@ struct TVLibraryView: View {
 
   @ViewBuilder
   private var navigationConfiguration: some View {
-    navigationContent
+    AnyView(navigationContent)
 #if os(tvOS)
       .toolbar(.hidden, for: .navigationBar)
 #else

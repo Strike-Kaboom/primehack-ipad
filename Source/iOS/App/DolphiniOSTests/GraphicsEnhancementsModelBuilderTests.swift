@@ -19,11 +19,11 @@ final class GraphicsEnhancementsModelBuilderTests: XCTestCase {
 
   func test_resolutionMetadata_usesNativeDefault_andExplainsGameOverride() {
     var value = GraphicsEnhancementsState()
-    value.efbScale = 1
+    value.efbScale = 3
     value.efbOverride = .none
     XCTAssertFalse(model(value).item(id: "efb-scale")!.isModified)
     XCTAssertNil(model(value).item(id: "efb-scale")!.disabledReason)
-    value.efbScale = 3
+    value.efbScale = 1
     value.efbOverride = .game
     XCTAssertTrue(model(value).item(id: "efb-scale")!.isModified)
     XCTAssertFalse(model(value).item(id: "efb-scale")!.isEnabled)

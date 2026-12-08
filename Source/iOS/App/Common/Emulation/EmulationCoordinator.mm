@@ -2265,6 +2265,10 @@ static bool DOLWaitForCoreUninitialized(NSTimeInterval timeoutSeconds)
 }
 
 - (void)clearMetalLayer {
+  if (IsVideoAppInBackground() ||
+      [UIApplication sharedApplication].applicationState == UIApplicationStateBackground) {
+    return;
+  }
   id<CAMetalDrawable> drawable = [_metalLayer nextDrawable];
 
   if (drawable == nil) {

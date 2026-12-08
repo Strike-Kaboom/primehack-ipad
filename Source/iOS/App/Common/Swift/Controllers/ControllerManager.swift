@@ -217,14 +217,22 @@ final class ControllerManager: NSObject, ObservableObject {
         self.stopReconnectWaitTimer()
         return
       }
-      // Poll explicit digital buttons only (excludes analog sticks so drift cannot stall or
-      // prematurely resume, and excludes Menu/Home/Options).
+      // Pause Menu or another overlay is on screen: don't consume its navigation presses to
+      // silently clear disconnectPause underneath it.
+      if EmuEventVC.isPauseOverlayVisible() {
+        self.reconnectWaitingForRelease = true
+        self.reconnectSawPress = false
+        return
+      }
+      // Poll explicit digital buttons and analog triggers (excludes analog sticks so drift cannot
+      // stall or prematurely resume, and excludes Menu/Home/Options).
       let buttons: [GCControllerButtonInput] = [
         pad.buttonA, pad.buttonB, pad.buttonX, pad.buttonY,
         pad.leftShoulder, pad.rightShoulder,
         pad.dpad.up, pad.dpad.down, pad.dpad.left, pad.dpad.right,
       ]
-      let anyPressed = buttons.contains(where: { $0.isPressed })
+      let anyPressed = buttons.contains(where: { $0.isPressed }) ||
+        pad.leftTrigger.value > 0.5 || pad.rightTrigger.value > 0.5
       if self.reconnectWaitingForRelease {
         if !anyPressed { self.reconnectWaitingForRelease = false }
       } else if !self.reconnectSawPress {
@@ -349,7 +357,7 @@ final class ControllerManager: NSObject, ObservableObject {
         // restore it to its original slot; otherwise auto-assign to the first
         // free slot. Either way, clear the pause + dismiss the banner + resume.
         // A menu remote (the Siri Remote waking) is not a controller to play with: the pause stays.
-        if let pending = self.disconnectPause, !c.isMenuRemote {
+        if let pending = self.disconnectPause, !pending.awaitingResumeInput, !c.isMenuRemote {
           // Restoring the *original* slot is knowledge reconcile() does not
           // have (the Touchscreen may hold it by now), so it is written here and
           // the reconcile below leaves it alone because the device is now bound.
@@ -368,7 +376,9 @@ final class ControllerManager: NSObject, ObservableObject {
             }
           }
           let onlyDisconnectHold = MainActor.assumeIsolated {
-            PauseArbiter.shared.holders == [PauseArbiter.Reason.disconnect]
+            let h = PauseArbiter.shared.holders
+            return h.contains(PauseArbiter.Reason.disconnect) &&
+              h.allSatisfy { $0 == PauseArbiter.Reason.disconnect || $0 == PauseArbiter.Reason.appInactive }
           }
           if PrimeHackFlightOptions.pauseAfterSleep() && onlyDisconnectHold {
             // PrimeHack for iPad: keep paused until the player presses a button so gameplay
@@ -481,6 +491,7 @@ final class ControllerManager: NSObject, ObservableObject {
     }
     let onEmulationEnd = NotificationCenter.default.addObserver(forName: Notification.Name("DOLEmulationDidEndNotification"), object: nil, queue: .main) { [weak self] _ in
       guard let self = self else { return }
+      self.stopReconnectWaitTimer()
       self.disconnectPause = nil
     }
     // Hardware Menu presses that arrive on the UIPress path (tvOS Siri Remote)

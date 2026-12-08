@@ -11,8 +11,8 @@ enum GraphicsEnhancementsModelBuilder {
     // Resolver step #3: while an auto controller or the game drives the key, the manual choice would not apply until the override clears.
     var resolutionItems = [
       SettingsRow.cycle("efb-scale", L("Internal Resolution"), efbScaleOptions(maxScale: max(state.efbMaxScale, state.efbScale)), state.efbScale,
-            L("Renders the game above native resolution for a sharper image. Higher costs more GPU; on the CPU-bound path 1x–2x is usually plenty."),
-            enabled: state.efbOverride == .none, badge: ConfigOverrideBadge.title(for: state.efbOverride), defaultValue: 1, disabledReason: state.efbOverride == .game ? L("Controlled by the active game configuration.") : L("Controlled automatically. Turn off the automatic controller to edit this setting."), set: { apply(.efbScale($0)) }),
+            L("Renders the game above native resolution for a sharper image. Higher costs more GPU; PrimeHack defaults to 3× (2× in Flight Mode)."),
+            enabled: state.efbOverride == .none, badge: ConfigOverrideBadge.title(for: state.efbOverride), defaultValue: 3, disabledReason: state.efbOverride == .game ? L("Controlled by the active game configuration.") : L("Controlled automatically while thermal protection or an automatic controller is active."), set: { apply(.efbScale($0)) }),
     ]
     if state.metalFXSupported {
       resolutionItems.append(
@@ -23,7 +23,7 @@ enum GraphicsEnhancementsModelBuilder {
     let resolution = MenuSection(id: "internal-resolution", header: L("Internal Resolution"), items: resolutionItems)
     let filtering = MenuSection(id: "texture-filtering", header: L("Texture Filtering"), items: [
       SettingsRow.cycle("anisotropy", L("Anisotropic Filtering"), GraphicsEnhancementsState.anisotropyLadder.map { (multiplier($0), $0) }, state.anisotropy,
-            L("Sharpens textures viewed at steep angles (floors, walls). Cheap on modern GPUs; 4x–16x is a safe quality win."), set: { apply(.anisotropy($0)) }),
+            L("Sharpens textures viewed at steep angles (floors, walls). Cheap on modern GPUs; 4x–16x is a safe quality win."), defaultValue: 16, set: { apply(.anisotropy($0)) }),
       SettingsRow.cycle("msaa", L("Anti-Aliasing (MSAA)"), MsaaSamples.allCases.map { ($0 == .none ? L("None") : multiplier($0.rawValue), $0.rawValue) }, state.msaa,
             L("Multisample anti-aliasing smooths jagged polygon edges. Higher costs more GPU. The Metal backend clamps unsupported sample counts automatically."),
             defaultValue: 1, set: { apply(.msaa($0)) }),

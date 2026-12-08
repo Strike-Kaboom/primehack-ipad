@@ -408,7 +408,6 @@ struct EmulationScreen: View {
   @State private var overscanApplicable = false
 
   #if os(iOS)
-  @State private var showSkyMenu = false
   @State private var showSkyImporter = false
   @State private var skyPickedURL: URL? = nil
   @State private var showSkyClearPicker = false
@@ -527,7 +526,7 @@ struct EmulationScreen: View {
     // the remote's focus and Menu to it, as it does for the menus.
     let visible = showPauseMenu || showQuickMenu || showNoControllerNotice
     #else
-    let visible = showPauseMenu || showQuickMenu
+    let visible = showPauseMenu || showQuickMenu || isIOSChildModalPresented || showExitConfirm || quitSaveFailure != nil
     #endif
     NotificationCenter.default.post(name: Notification.Name(visible ? "DOLPauseOverlayShown" : "DOLPauseOverlayHidden"), object: nil)
   }
@@ -1070,7 +1069,9 @@ struct EmulationScreen: View {
   }
 
   private var iosPresentedCanvas: some View {
-    iosCanvas
+    // PrimeHack for iPad: type-erase across EmulationScreen's internal canvas layers so SwiftUI's
+    // generic ModifiedContent tree stays shallow on the 1 MB main-thread launch stack.
+    AnyView(iosCanvas)
     // Single owner of the core's IMU pointer on the touchscreen Wii Remote: always OFF, whether the
     // overlay is shown or hidden. The app drives that slot's IR itself (touch in drag/follow,
     // device attitude in gyro mode) and keeps feeding the phone's motion into its IMU axes, so
@@ -1134,7 +1135,7 @@ struct EmulationScreen: View {
 
   /// PrimeHack for iPad: the unattended-play protections, in a modifier chain of their own.
   private var iosFlightCanvas: some View {
-    iosLifecycleCanvas
+    AnyView(iosLifecycleCanvas)
     // Headphones went away (AudioSessionManager posts this on the main queue).
     .onReceive(NotificationCenter.default.publisher(for: Notification.Name("DOLHeadphonesDisconnectedNotification"))) { _ in
       headphonesDisconnected()
@@ -1153,7 +1154,13 @@ struct EmulationScreen: View {
     }
   }
 
+  private var canPresentPauseMenu: Bool {
+    !showPauseMenu && !isIOSChildModalPresented && !showExitConfirm &&
+    quitSaveFailure == nil && !quitRequestInFlight
+  }
+
   private func presentFlightAutoPauseMenu() {
+    guard canPresentPauseMenu else { return }
     SaveStateService.capturePausePreview()
     PauseArbiter.shared.claimPending(PauseArbiter.Reason.pauseMenuRequest)
     showQuickMenu = false
@@ -1165,7 +1172,7 @@ struct EmulationScreen: View {
   private func headphonesDisconnected() {
     guard PrimeHackFlightOptions.pauseOnHeadphonesOut(), TVEmulationBridge.isRunning(),
           (PauseArbiter.shared.coreWouldRun || controllerManager.disconnectPause != nil),
-          !showPauseMenu, !showQuickMenu else { return }
+          canPresentPauseMenu, !showQuickMenu else { return }
     presentFlightAutoPauseMenu()
   }
 
@@ -1181,12 +1188,19 @@ struct EmulationScreen: View {
     if !active {
       for controller in GCController.controllers() {
         guard let pad = controller.extendedGamepad else { continue }
-        // A new input event since the last look, or something held down without changing.
-        if pad.lastEventTimestamp > lastControllerEventStamp {
+        // Require real button/trigger press or stick deflection past a 0.18 deadzone so 1-LSB
+        // DualSense stick micro-drift updating lastEventTimestamp cannot defeat flight auto-lock.
+        let stickMoved =
+          abs(pad.leftThumbstick.xAxis.value) > 0.18 ||
+          abs(pad.leftThumbstick.yAxis.value) > 0.18 ||
+          abs(pad.rightThumbstick.xAxis.value) > 0.18 ||
+          abs(pad.rightThumbstick.yAxis.value) > 0.18
+        let triggerMoved = pad.leftTrigger.value > 0.15 || pad.rightTrigger.value > 0.15
+        let buttonPressed = pad.allButtons.contains(where: { $0.isPressed })
+        if stickMoved || triggerMoved || buttonPressed {
           lastControllerEventStamp = pad.lastEventTimestamp
           active = true
         }
-        if pad.allButtons.contains(where: { $0.isPressed }) { active = true }
       }
     }
     if active {
@@ -1202,7 +1216,7 @@ struct EmulationScreen: View {
       idleKeepAwakeSuspended = true
       KeepAwake.setSuspended(.emulation, true)
     }
-    if TVEmulationBridge.isRunning(), !TVEmulationBridge.isPaused(), !showPauseMenu, !showQuickMenu {
+    if TVEmulationBridge.isRunning(), !TVEmulationBridge.isPaused(), canPresentPauseMenu, !showQuickMenu {
       presentFlightAutoPauseMenu()
     }
   }
@@ -1291,14 +1305,20 @@ struct EmulationScreen: View {
           if level > 8 {
             savedForCriticalDeviceBattery = false
           } else if level <= 5 && !savedForCriticalDeviceBattery &&
-                    TVEmulationBridge.isStateOperationAllowed() && !TVEmulationBridge.isPaused() {
+                    TVEmulationBridge.isStateOperationAllowed() {
+            let resumeEnabled = SaveStateService.resumeEnabled
+            // Latch eagerly while async save runs; clear on transient contention so next 30s tick retries.
             savedForCriticalDeviceBattery = true
             DispatchQueue.global(qos: .userInitiated).async {
-              // Blocks until the state is on disk; false when Resume Where I Left Off is off.
-              let saved = TVEmulationBridge.saveResumeStateKeepingGameRunning(
+              // Flush dirty GameCube memory cards / Wii NAND immediately even if paused or auto-resume is off.
+              TVEmulationBridge.flushUnsavedData()
+              let saved = resumeEnabled && TVEmulationBridge.saveResumeStateKeepingGameRunning(
                 snapshotSignal: nil,
                 shouldCancel: { ResumeCheckpoint.isAppResigning })
               DispatchQueue.main.async {
+                if resumeEnabled && !saved {
+                  savedForCriticalDeviceBattery = false
+                }
                 EmulationToast.post(String(format: saved
                   ? L("iPad battery critical (%d%%). Your place was saved.")
                   : L("iPad battery critical (%d%%). Save at a Save Station soon."), level))
@@ -1310,7 +1330,12 @@ struct EmulationScreen: View {
         }
       }
     }
-    .onChange(of: OverlayMenuVisibility(pause: showPauseMenu, quick: showQuickMenu)) { oldState, newState in
+    .onChange(of: OverlayMenuVisibility(
+      pause: showPauseMenu,
+      quick: showQuickMenu,
+      leasedModal: showControllerSettings || showQuickSavePicker || showShaderSheet || showShaderParams || showFXSheet,
+      otherOverlay: showExitConfirm || quitSaveFailure != nil || showSkyImporter || showSkyClearPicker || isEditingLayout
+    )) { oldState, newState in
       if newState.pause != oldState.pause {
         if newState.pause { showQuickMenu = false }
         else { pauseStartsInSaveBrowser = false; pauseStartsInPerformance = false; pauseStartsInControllers = false }
@@ -1332,10 +1357,13 @@ struct EmulationScreen: View {
   private struct OverlayMenuVisibility: Equatable {
     let pause: Bool
     let quick: Bool
+    let leasedModal: Bool
+    let otherOverlay: Bool
   }
 
   private func syncMenuControllerLeases() {
-    let needsLease = showPauseMenu || showQuickMenu
+    let needsLease = showPauseMenu || showQuickMenu || showControllerSettings ||
+      showQuickSavePicker || showShaderSheet || showShaderParams || showFXSheet
     if needsLease {
       let liveControllers = GCController.controllers().filter { !$0.isMenuRemote }
       let liveIDs = Set(liveControllers.map { ObjectIdentifier($0) })
@@ -1363,7 +1391,7 @@ struct EmulationScreen: View {
   }
 
   private var iosNavigationCanvas: some View {
-    iosInputCanvas
+    AnyView(iosInputCanvas)
     // The library stack pushes this screen; hide its bar (iOS 26 renders leftover
     // toolbar items as floating glass buttons that also swallow the top-edge tap).
     .toolbar(.hidden, for: .navigationBar)
@@ -1490,12 +1518,16 @@ struct EmulationScreen: View {
       if days <= AppSigningExpiry.warningDays(signed) {
         Self.signingReminderShown = true
         DispatchQueue.main.asyncAfter(deadline: .now() + 4) {
-          let clamped = max(days, 0)
-          let msg = clamped == 0
-            ? L("PrimeHack's signature expires today. Re-install it before you travel.")
-            : clamped == 1
-              ? L("PrimeHack's signature expires in 1 day. Re-install it before you travel.")
-              : String(format: L("PrimeHack's signature expires in %d days. Re-install it before you travel."), clamped)
+          let msg: String
+          if days < 0 {
+            msg = L("PrimeHack's signature has expired. Keep it open in the app switcher until you can re-install it.")
+          } else if days == 0 {
+            msg = L("PrimeHack's signature expires today. Re-install it before you travel.")
+          } else if days == 1 {
+            msg = L("PrimeHack's signature expires in 1 day. Re-install it before you travel.")
+          } else {
+            msg = String(format: L("PrimeHack's signature expires in %d days. Re-install it before you travel."), days)
+          }
           EmulationToast.post(msg)
         }
       }
@@ -1605,6 +1637,16 @@ struct EmulationScreen: View {
     }
     if obsShowPause == nil {
       obsShowPause = NotificationCenter.default.addObserver(forName: Notification.Name("DOLShowPauseMenu"), object: nil, queue: .main) { _ in
+        guard canPresentPauseMenu else {
+          // Another non-pause sheet/alert is on screen so UIKit would drop the fullScreenCover:
+          // release any unadopted pending pauseMenuRequest token only if PauseMenuView isn't
+          // already presenting or queued after picker dismissal.
+          if !showPauseMenu && !pendingSleepPauseAfterPicker,
+             let pending = PauseArbiter.shared.adoptPending() {
+            PauseArbiter.shared.release(pending)
+          }
+          return
+        }
         showPauseMenu = true
       }
     }
@@ -1672,13 +1714,13 @@ struct EmulationScreen: View {
   }
 
   private func iosDidDisappear() {
-    resetIdleSleepTimer()
     performanceControls.stopRefreshing()
     // Presenting PauseMenuView (.fullScreenCover) or child sheets fires onDisappear on the covered
     // EmulationScreen while the game session is still mounted underneath. Never strip endObserver
-    // (`DOLEmulationDidEndNotification`) while a child modal is up, or Quit / Save & Quit from the
-    // Pause Menu leaves EmulationScreen permanently stranded on screen.
+    // (`DOLEmulationDidEndNotification`) or re-arm KeepAwake (`resetIdleSleepTimer`) while a child
+    // modal is up, or Quit leaves EmulationScreen stranded and idle-pause auto-lock is undone.
     guard !isIOSChildModalPresented || !TVEmulationBridge.isRunning() else { return }
+    resetIdleSleepTimer()
     teardownIOSSessionObservers()
   }
 

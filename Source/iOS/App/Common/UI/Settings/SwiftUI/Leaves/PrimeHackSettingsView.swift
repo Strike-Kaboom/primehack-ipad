@@ -346,7 +346,7 @@ enum PrimeHackSettingsModelBuilder {
                          set: { apply(.fireTriggerMode($0)) }),
       SettingsRow.picker("primehack-l2-lockon-mode", L("Lock-On Trigger Feel (L2)"),
                          PrimeHackSettingsState.lockOnTriggerModeOptions, s.lockOnTriggerMode,
-                         L("Feather Whisper adds a barely-there hint at the lock-on point with zero resistance while held down; Charge Click Only keeps L2 completely free until a Charge Shot clicks it; Soft Cushion keeps a gentle continuous cushion."),
+                         L("Feather Whisper adds a barely-there hint at the lock-on point with zero resistance while held down (free on Light strength); Charge Click Only keeps L2 completely free until a Charge Shot clicks it; Soft Cushion keeps a gentle continuous cushion."),
                          enabled: s.adaptiveTriggers,
                          defaultValue: 0,
                          disabledReason: L("Enable Adaptive Triggers (DualSense) first."),
@@ -369,7 +369,7 @@ enum PrimeHackSettingsModelBuilder {
                          disabledReason: L("Enable DualSense Lightbar first."),
                          set: { apply(.lightbarBrightness($0)) }),
       SettingsRow.toggle("primehack-damage-missile-cues", L("Damage & Missile Haptic Cues"), s.damageMissileCues,
-                         L("Adds a crisp DualSense haptic thump when Samus takes damage, and a dry click when pressing Missile while out of missiles (Prime 1)."),
+                         L("Adds a crisp DualSense haptic thump when Samus takes damage, a dry click when pressing Missile while out of missiles (Prime 1 & 2), and an impact pop on Charge Shots."),
                          defaultValue: true, set: { apply(.damageMissileCues($0)) }),
       SettingsRow.stepper("primehack-rumble-strength", L("Rumble Strength"), s.rumbleStrength,
                           range: PrimeHackSettingsState.rumbleStrengthRange, step: 5, format: percent,
@@ -682,7 +682,10 @@ struct PrimeHackSettingsView: View {
         L("Copy diagnostics"),
         L("Copies the emulator's state to the clipboard. Nothing is saved to a file."),
         icon: "doc.on.clipboard",
-        run: { EmulationCoordinator.copyStateToClipboard() }
+        run: {
+          EmulationCoordinator.copyStateToClipboard()
+          EmulationToast.post(L("Diagnostics copied"))
+        }
       )
     )
 
@@ -892,6 +895,7 @@ enum PrimeHackControlsCardBuilder {
     ]
     if isWii != false {
       extrasItems.append(row("ph-c-minus", L("Wii Minus (−)"), "R3", L("Trilogy / Prime 3 minus button (without holding L1).")))
+      extrasItems.append(row("ph-c-wii2", L("Wii 2 / Hint Log"), "Touchpad", L("Press the DualSense touchpad for Wii button 2.")))
     }
     extrasItems.append(row("ph-c-menu", L("PrimeHack Pause Menu"), "Create / PS", L("Open PrimeHack's pause menu, saves, and Flight/Quality preset.")))
     let extras = MenuSection(id: "ph-card-extras", header: extrasHeader, items: extrasItems)
@@ -1020,9 +1024,15 @@ struct PrimeHackTextureFolderSummary: Sendable, Equatable {
 enum PrimeHackTextureScanner {
   static func scanFolders(root: URL?) async -> [PrimeHackTextureFolderSummary] {
     guard let root else { return [] }
-    return await Task.detached(priority: .utility) {
+    // Propagate parent task cancellation explicitly (Task.detached does not inherit cancellation).
+    let worker = Task.detached(priority: .utility) {
       Self.scanFoldersSync(root: root)
-    }.value
+    }
+    return await withTaskCancellationHandler {
+      await worker.value
+    } onCancel: {
+      worker.cancel()
+    }
   }
 
   // Synchronous helper so DirectoryEnumerator.makeIterator() is never invoked from an async context.
@@ -1030,7 +1040,8 @@ enum PrimeHackTextureScanner {
     let fm = FileManager.default
     guard let entries = try? fm.contentsOfDirectory(at: root, includingPropertiesForKeys: [.isDirectoryKey],
                                                     options: [.skipsHiddenFiles]) else { return [] }
-    let exts: Set<String> = ["dds", "png", "jpg", "jpeg"]
+    // Match HiresTextures.cpp's supported extensions (.dds and .png only).
+    let exts: Set<String> = ["dds", "png"]
     var results: [PrimeHackTextureFolderSummary] = []
     for folder in entries.sorted(by: { $0.lastPathComponent < $1.lastPathComponent }) {
       if Task.isCancelled { return results }
@@ -1184,6 +1195,12 @@ struct PrimeHackPreFlightCheckView: View {
         refreshBatteryBadges()
       }
       #endif
+      .onReceive(NotificationCenter.default.publisher(for: .GCControllerDidConnect)) { _ in
+        refreshBatteryBadges()
+      }
+      .onReceive(NotificationCenter.default.publisher(for: .GCControllerDidDisconnect)) { _ in
+        refreshBatteryBadges()
+      }
       .onDisappear {
         scanTask?.cancel()
         scanTask = nil
@@ -1262,8 +1279,6 @@ struct PrimeHackPreFlightCheckView: View {
     guard !scanning else { return }
     scanning = true
     let root = ModContentInstaller.bridgedTexturesRoot()
-    let hiresOn = DOLConfigBridge.gfxHiresTextures()
-    let prefetchOn = DOLConfigBridge.gfxCacheHiresTextures()
     scanTask?.cancel()
     scanTask = Task {
       let packs = await PrimeHackTextureScanner.scanFolders(root: root)
@@ -1271,6 +1286,8 @@ struct PrimeHackPreFlightCheckView: View {
       let totalFiles = packs.reduce(0) { $0 + $1.fileCount }
       let totalBytes = packs.reduce(UInt64(0)) { $0 + $1.totalBytes }
       await MainActor.run {
+        let hiresOn = DOLConfigBridge.gfxHiresTextures()
+        let prefetchOn = DOLConfigBridge.gfxCacheHiresTextures()
         scanning = false
         if packs.isEmpty {
           textureBadge = L("None")
